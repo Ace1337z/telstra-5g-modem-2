@@ -43,6 +43,8 @@ done
 # 2. the Cellular page from this repo (image 8 ships an older copy), then the 6.12 replacements and additions
 for p in usr/libexec/rpcd/telstra-cell usr/share/luci/menu.d/luci-app-telstra-cell.json usr/share/rpcd/acl.d/luci-app-telstra-cell.json \
 	www/luci-static/resources/view/telstra/cellular.js; do cp -a "full/cell/$p" "$R/$p"; done
+# the modem service from this repo: an existing image 8 keeps the copy it was built with
+install -m 755 full/hw/etc/init.d/telstra-modem "$R/etc/init.d/telstra-modem"
 cp -a openwrt612/files/. "$R/"
 install -m 755 out/telstra-at out/telstra-bands out/telstra-power out/telstra-ca "$R/usr/libexec/telstra/"
 # 3. MT7915 firmware (linux-firmware, kernel.org; OpenWrt 25.12 has no package of it for this target)
