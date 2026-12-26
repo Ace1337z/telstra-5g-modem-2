@@ -13,18 +13,51 @@ set_rps() {
 		[ -w "$f" ] && echo "$mask" > "$f" 2>/dev/null
 	done
 }
-# CPU0 (1): Ethernet + PCIe top-half | CPU1 (2): 5G DPMAIF/CCIF | CPU2 (4): ccmni1 + 5GHz RX | CPU3 (8): 2.4GHz RX
-# Single-CPU RPS on ccmni1 avoids cross-CPU UDP packet reordering on raw-IP cellular flows.
-pin_irq DPMAIF_AP 2
-pin_irq CCIF_AP_DATA 2
-for d in /sys/class/net/ccmni*; do
-	[ -d "$d" ] || continue
-	dev=${d##*/}
-	set_rps "$dev" 4
-	# Wi-Fi reloads run this too: keep a shaper the owner has set
-	tc qdisc show dev "$dev" root 2>/dev/null | grep -qE "^qdisc (cake|htb|hfsc|tbf) " ||
-		tc qdisc replace dev "$dev" root fq_codel 2>/dev/null
+
+# Identify the MT7915 by PCI domain. AP names, phy numbers and the
+# number of BSSes can all change. Never apply the AP policy to a STA.
+ap_rps() {
+    local dev="$1" mask
+    [ -d "/sys/class/net/$dev/phy80211" ] || return 0
+    case "$(readlink -f "/sys/class/net/$dev/phy80211/device")" in
+        */0000:01:00.0) mask=4 ;;
+        */0001:01:00.0) mask=8 ;;
+        *) return 0 ;;
+    esac
+    iw dev "$dev" info 2>/dev/null | grep -Eq '^[[:space:]]*type AP$' || return 0
+    set_rps "$dev" "$mask"
+}
+
+cellular() {
+    local dev="$1" current
+    [ -d "/sys/class/net/$dev" ] || return 0
+    set_rps "$dev" 4
+    current=$(tc qdisc show dev "$dev" root 2>/dev/null) || return 0
+    # Keep configured schedulers, including a tuned fq_codel instance.
+    case "$current" in
+        'qdisc pfifo_fast 0: '*|'qdisc noqueue 0: '*)
+            tc qdisc replace dev "$dev" root fq_codel 2>/dev/null ;;
+    esac
+}
+
+case "$1" in
+    net)
+        case "$2" in ''|*[!A-Za-z0-9_.-]*|.|..) exit 0 ;; esac
+        case "$2" in
+            ccmni[0-9]*) cellular "$2" ;;
+            *) [ "$(uci -q get 'network.@globals[0].packet_steering')" != 0 ] || ap_rps "$2" ;;
+        esac
+        exit 0 ;;
+    aps) ;;
+    '')
+        pin_irq DPMAIF_AP 2
+        pin_irq CCIF_AP_DATA 2
+        for d in /sys/class/net/ccmni[0-9]*; do cellular "${d##*/}"; done
+        [ "$(uci -q get 'network.@globals[0].packet_steering')" = 0 ] || exit 0 ;;
+    *) exit 1 ;;
+esac
+for path in /sys/class/net/*/phy80211; do
+    dev=${path%/*}
+    ap_rps "${dev##*/}"
 done
-set_rps phy0-ap0 4
-set_rps phy1-ap0 8
 exit 0

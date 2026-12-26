@@ -1,3 +1,8 @@
 case "$ACTION:$INTERFACE" in
-	add:ccmni*|add:phy*-ap*|move:phy*-ap*) [ -x /usr/sbin/telstra-tune ] && /usr/sbin/telstra-tune ;;
+    add:ccmni[0-9]*|move:ccmni[0-9]*)
+        /usr/sbin/telstra-tune net "$INTERFACE" ;;
+    add:*|move:*)
+        if [ -d "/sys/class/net/$INTERFACE/phy80211" ]; then
+            /usr/sbin/telstra-tune net "$INTERFACE"
+        fi ;;
 esac
