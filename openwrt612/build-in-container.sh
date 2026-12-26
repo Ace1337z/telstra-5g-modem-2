@@ -22,7 +22,7 @@ for c in PPP PPP_ASYNC PPP_FILTER PPPOE SLHC CRC_CCITT USB USB_MTU3 USB_MTU3_HOS
 	NET_CLS_FW NET_CLS_U32 NET_CLS_FLOW NET_CLS_MATCHALL NET_ACT_MIRRED NET_ACT_CTINFO \
 	TCP_CONG_BBR VLAN_8021Q WIREGUARD TUN CRYPTO_CHACHA20_NEON CRYPTO_POLY1305_NEON \
 	SECCOMP NAMESPACES FORTIFY_SOURCE INIT_ON_ALLOC_DEFAULT_ON ZERO_CALL_USED_REGS MODULE_SIG_FORCE \
-	SQUASHFS SQUASHFS_XZ OVERLAY_FS EXT4_FS BLK_DEV_LOOP CFG80211 MAC80211 KEYBOARD_GPIO LEDS_GPIO GPIO_CDEV; do
+	SQUASHFS SQUASHFS_XZ OVERLAY_FS EXT4_FS BLK_DEV_LOOP CFG80211 MAC80211 LEDS_GPIO GPIO_CDEV; do
 	grep -qx "CONFIG_$c=y" $S/kernel.config || miss="$miss $c"
 done
 [ -z "$miss" ] && echo "all built in" || { echo "NOT BUILT IN:$miss"; exit 1; }
@@ -63,9 +63,9 @@ echo "### 5. our tools (image 8's) + the 6.12 parts + slot-A sysupgrade"
 for f in sbin/upgraded sbin/sysupgrade lib/upgrade/stage2 lib/upgrade/do_stage2; do install -m 755 "$N/$f" "$R/$f"; done
 rm -f "$R/lib/upgrade/sysupgrade.backup-only"
 cp -a $S/root/. $R/; (cd $S/root && find . -type f) | while read -r f; do chown 0:0 "$R/$f"; done
-for s in 05telstra-data 06telstra-wifi 11telstra-proc 13telstra-crashlog 20telstra-antenna 21telstra-modem 96telstra-leds 97telstra-buttons 98telstra-tune 99telstra-bandsteer; do ln -sf "../init.d/${s#??}" "$R/etc/rc.d/S$s"; done
+for s in 05telstra-data 06telstra-wifi 11telstra-proc 13telstra-crashlog 20telstra-antenna 21telstra-modem 96telstra-leds 98telstra-tune 99telstra-bandsteer; do ln -sf "../init.d/${s#??}" "$R/etc/rc.d/S$s"; done
 ln -sf ../init.d/telstra-modem "$R/etc/rc.d/K20telstra-modem"
-chmod 755 $R/etc/init.d/telstra-* $R/usr/sbin/telstra-* $R/etc/rc.button/lights $R/lib/netifd/proto/telstra.sh
+chmod 755 $R/etc/init.d/telstra-* $R/usr/sbin/telstra-* $R/etc/rc.button/lights* $R/lib/netifd/proto/telstra.sh
 # The modem file service emits thousands of boot records. Change only the
 # first-boot default; keep saved system settings and log file limits intact.
 sed -i "/^[[:space:]]*set system[.]@system\\[-1\\][.]log_size='128'$/a\\		set system.@system[-1].log_buffer_size='512'" "$R/bin/config_generate"
@@ -82,6 +82,14 @@ ck "no unwanted programs" '[ -z "$(find $R -name "disable_thermal*" -o -name "ql
 ck "no formatting or download commands in our scripts" '! grep -lE "mkfs|githubusercontent|HNXYWIFI|mt_gpio.*41|(mode|dir|out) 41 " $R/usr/sbin/telstra-* $R/etc/init.d/telstra-* $R/lib/netifd/proto/telstra.sh | grep -q .'
 ck "modem programs present (6) and libraries (>=8)" '[ $(ls $R/opt/telstra/bin | wc -l) = 6 ] && [ $(ls $R/opt/telstra/lib | wc -l) -ge 8 ]'
 module_count=3
+if grep -qx CONFIG_KEYBOARD_GPIO=y "$S/kernel.config"; then
+    ck "legacy input buttons" '[ -x "$R/etc/rc.d/S97telstra-buttons" ] && [ -x "$R/usr/sbin/telstra-buttons" ] && [ -x "$R/etc/rc.button/lights" ]'
+else
+    ck "OpenWrt GPIO buttons" 'grep -qx gpio-button-hotplug "$R/etc/modules-boot.d/30-gpio-button-hotplug" &&
+        [ -s "$R/lib/modules/6.12.122/gpio-button-hotplug.ko" ] && [ -x "$R/etc/rc.button/lights_toggle" ] &&
+        [ ! -e "$R/usr/sbin/telstra-buttons" ] && [ ! -L "$R/etc/rc.d/S97telstra-buttons" ]'
+    module_count=$((module_count + 1))
+fi
 if grep -qx CONFIG_NFT_FLOW_OFFLOAD=m "$S/kernel.config"; then
     ck "nft flow offload with native autoload" 'grep -qx nft_flow_offload "$R/etc/modules.d/25-nft-offload" && test -s "$R/lib/modules/6.12.122/nft_flow_offload.ko"'
     module_count=$((module_count + 1))

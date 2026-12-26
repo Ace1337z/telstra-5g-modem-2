@@ -23,8 +23,13 @@ Build a clean slot A rootfs for Linux 6.12.122. Leave the recovery slot intact.
     (evening congestion on B8/B20/B28 shows up as lag spikes even on an idle link), falls back to all bands after 3 minutes
     without internet or 3 laggy checks (never for lag while the connection is in use), retries the preferred bands every
     30 minutes when the connection is quiet; needs `fping`; decisions in `logread -e bandsteer`
-  * `telstra-monitor`: + data-path check; `telstra-leds`: mac80211 + LIGHT toggle (45 s AT signal poll); `telstra-buttons`: gpio-keys →
-    /etc/rc.button (reset: short = restart, 5 s = factory reset; lights; wps)
+  * `telstra-monitor` checks the data path. `telstra-leds` tracks mac80211 and the LIGHT toggle and polls the signal every 45 seconds.
+  * The OpenWrt profile builds the signed `gpio-button-hotplug` module from OpenWrt v25.12.7. Its driver and two
+    kernel patches are hash-checked and cached in `/k/buttons-25.12.7`. The DTS already supplies the three key codes.
+    procd dispatches RESET, LIGHT and WPS to `/etc/rc.button/{reset,lights_toggle,wps}`. On release, RESET held
+    for less than a second restarts the router. Holding it for at least 5 seconds resets settings with an active
+    overlay. The older released kernels still use the input reader in `legacy-buttons/`. Switch to the new driver
+    by updating the kernel and matching rootfs together. The separate bring-up initramfs keeps Linux input events.
   * `telstra-kernel-612.apk` (built by `openwrt612/make-stub-apk.sh`): stand-in for built-in nftables/SQM/WireGuard/802.1Q/PPP/TUN kmods (verified against kernel config)
   * `lib/upgrade/platform.sh`: 6.12 slot-A sysupgrade handler (`telstra-meteor2-612-p28-v2`), writes only `rootfs_a`, verifies kernel ELF notes and exact mt76, mt76-connac-lib, mt7915e and (when modular) nft_flow_offload module matches with the running kernel (kernel updates still go through `slotA-trial-mac.sh`)
 * Flash (kernel + rootfs): `upgrade/slotA-trial-mac.sh` from slot B (`kernel`, `prepare`, `TRIES=1 trial`, `commit`), or `owrt` from the 6.12 test system.
