@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+START=05
+start() { [ -e /etc/telstra-mode ] || /usr/sbin/telstra-data; }
+meteor2_board_macs() (
+    [ -f /tmp/telstra/OK ] && [ -s /etc/board.json ] || return 0
+    CFG=$(mktemp /etc/.meteor2-board.XXXXXX) || return 1
+    trap 'rm -f "$CFG"' EXIT
+    cp /etc/board.json "$CFG" || return 1
+    (. /etc/board.d/03_meteor2_mac) || return 1
+    jsonfilter -i "$CFG" -e '@.network_device.eth0.macaddr' | grep -q : || return 1
+    cmp -s /etc/board.json "$CFG" && return 0
+    chmod 644 "$CFG" && mv "$CFG" /etc/board.json
+)
+boot() {
+    start
+    [ -e /etc/telstra-mode ] || meteor2_board_macs || logger -t telstra-data "Cannot set board MAC defaults"
+}

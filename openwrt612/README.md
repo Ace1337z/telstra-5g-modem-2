@@ -12,7 +12,7 @@ Build a clean slot A rootfs for Linux 6.12.122. Leave the recovery slot intact.
   guard/rescue, image 8's tools with updated SDK helpers (modem programs, Cellular page, telstra-at/-gpio, telstra-data/-modem/-antenna),
   and the 6.12 parts in `openwrt612/files/`:
   * `02_network`: model name (`Telstra 5G Modem 2 (Arcadyan AW1000 Ultra)`), LAN = lan1-lan4, `wanb` = eth0 (WAN socket, DHCP, metric 20); `wan` = 5G (proto telstra, metric 10)
-  * `91-telstra-mac`: the router's own MACs (nvcfg lan_mac → br-lan, wan_mac → eth0)
+  * `03_meteor2_mac` fills netifd's device defaults after S05 has checked the nvcfg copies. The WAN address goes to eth0 and the LAN address to eth1 and lan1–lan4. `91-telstra-mac` handles br-lan and migration of legacy eth0 entries. Explicit UCI addresses take precedence.
   * `93-telstra-firewall`: keeps Software Flow Offload disabled by default (avoids raw-IP `ccmni1` UDP gaming jitter; toggleable in LuCI)
   * `99-telstra-hardening.conf`: `vm.mmap_rnd_bits=24`, `BBR`, 4 MiB socket buffers, `netdev_max_backlog=4096`
   * `telstra-flow` + `etc/hotplug.d/net/98-telstra-flow` restore a recreated main AP to an existing fw4 hardware flowtable when netifd keeps the LAN bridge up. The helper checks the interface index, bridge membership and fw4's generated device list. It skips pending firewall edits and leaves software-only flowtables alone.

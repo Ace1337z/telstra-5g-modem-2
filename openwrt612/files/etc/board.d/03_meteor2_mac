@@ -1,0 +1,21 @@
+# Preinit has no verified nvcfg yet. Re-run this board fragment from
+# S05 before Wi-Fi detection or netifd. Explicit UCI addresses take priority.
+[ -f /tmp/telstra/OK ] || exit 0
+. /lib/functions/uci-defaults.sh
+read_mac() {
+    local addr
+    [ -s "$1" ] || return 1
+    addr=$(tr -d '\000\r\n' < "$1" | tr A-F a-f)
+    echo "$addr" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$' &&
+        [ "$addr" != 00:00:00:00:00:00 ] && echo "$addr"
+}
+lan=$(read_mac /mnt/vendor/nvcfg/lan_mac) || exit 1
+wan=$(read_mac /mnt/vendor/nvcfg/wan_mac) || exit 1
+[ "$wan" != "$lan" ] || exit 1
+board_config_update
+ucidef_set_network_device_mac eth0 "$wan"
+ucidef_set_network_device_mac eth1 "$lan"
+for port in lan1 lan2 lan3 lan4; do
+    ucidef_set_network_device_mac "$port" "$lan"
+done
+board_config_flush
