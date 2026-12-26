@@ -92,6 +92,19 @@ if [ -e "$R/etc/rc.d/S99fg360-gnss-driver" ]; then
     module_count=$((module_count + 2))
     ck "GNSS driver and runtime" '[ -x "$R/usr/sbin/fg360-gnss-load" ] && [ -x "$R/opt/fg360-gnss/start-receiver" ] && [ -s "$R/opt/fg360-gnss/vcn18.ko" ] && [ -s "$R/lib/modules/6.12.122/gps_drv.ko" ] && [ -s "$R/lib/modules/6.12.122/conninfra.ko" ]'
 fi
+# Test the installed generator with an unconfigured PHY. Keep the fixture
+# separate from /etc/board.json and never feed the result to uci.
+mkdir -p "$R/tmp"
+cat > "$R/tmp/test-board.json" <<'BOARD'
+{"wlan":{"phy0":{"path":"pci/test","info":{"bands":{"5G":{"max_width":80,"he":true}}}}}}
+BOARD
+sed 's|/etc/board.json|/tmp/test-board.json|g' "$R/lib/wifi/mac80211.uc" > "$R/tmp/test-radio.uc"
+chroot "$R" /usr/bin/ucode /tmp/test-radio.uc > "$R/tmp/test-wifi"
+grep -Fxq "set wireless.default_radio0.disabled='1'" "$R/tmp/test-wifi" || {
+    echo "Expected a disabled AP without board SSID defaults" >&2
+    exit 1
+}
+rm -f "$R/tmp/test-board.json" "$R/tmp/test-radio.uc" "$R/tmp/test-wifi"
 ck "Wi-Fi: signed modules, firmware, regdb, wpad, detection" '[ $(ls $R/lib/modules/*/*.ko | wc -l) = $module_count ] && for ko in $R/lib/modules/*/*.ko; do tail -c 28 "$ko" | grep -q "Module signature appended" || exit 1; done && ls $R/lib/firmware/mediatek/mt7915_wm.bin $R/lib/firmware/regulatory.db > /dev/null && [ -x $R/usr/sbin/wpad ] && [ -d $R/etc/hotplug.d/ieee80211 ]'
 ck "firewall4, ujail, WireGuard, tc" '[ -x $R/sbin/fw4 ] && [ -x $R/usr/sbin/nft ] && [ -x $R/sbin/ujail ] && [ -x $R/usr/bin/wg ] && [ -L $R/sbin/tc ] && [ -x $R/usr/libexec/tc-tiny ]'
 ln -sf ../init.d/telstra-crashlog "$R/etc/rc.d/K99telstra-crashlog"	# marks a clean shutdown
