@@ -318,7 +318,7 @@ Third pass (boot path, because a kernel that stops early never reaches Ethernet)
 | PLL enable bit: mainline sets and tests `BIT(pll_en_bit)` (default bit 0) of CON0 and the vendor `en_mask` on top; MT6890's enable is bit 9 (`en_mask 0x0200`, all 15 PLLs) and the vendor kernel never touches bit 0 | an unknown bit written into every PLL it prepares — the always-on ones (mainpll = bus, armpll, ccipll, mpll) right at clock registration | `pll_en_bit = 9`, `en_mask = 0`: mainline now writes exactly the vendor's bit. The rest of the PLL path matches the vendor (power bit 0 / isolation bit 1 of CON4; reset-bar is in CON0 for the three PLLs that have one) |
 | Modem stack, PCIe and eMMC host probe in the first boot | eCCCI init calls run without any DT node (they parse LK's modem data and map shared memory, written for the stock tree); PCIe sits in PEXTP power domains this port does not switch on (first access hangs the chip); the eMMC host uses MT8183 data | `PROFILE=netboot` (`config/netboot.config`): same kernel without eCCCI/CCMNI, PCIe host/PHY and the eMMC host. The test image is built from it (`out/boot-612-netboot-PRIVATE.img`); the full build is unchanged |
 | ETHSYS 0x408 (`DMA_AG_MAP`) | mainline writes it (coherency on MT7622/MT7986); the vendor never does on MT6890, meaning unknown | skipped on MT6890 |
-| Switch ports can appear after `/init` starts (DSA waits for its conduit) | lan ports missing from the bridge | init waits up to 30 s for `lan0` and re-adds new ports every 30 s |
+| Switch ports can appear after `/init` starts (DSA waits for its conduit) | lan ports missing from the bridge | init waits up to 30 s for `lan1` and re-adds new ports every 30 s |
 
 Fourth pass (the DMA engines, compared word by word with the vendor's transmit/receive code):
 
@@ -965,6 +965,30 @@ interface (hardware flow offloading in LuCI should add both).
 In short TX+RX tests both radios forwarded TCP and no duplicate UDP
 packets reached the test endpoints. Some UDP packets went missing on
 5 GHz with a concurrent station and immediately after a client rejoined.
+
+To check the rejoin case, build [udp-rejoin](tools/udp-rejoin.c) on a
+wired host and for the wireless client with their respective C compilers
+(`cc -O2 tools/udp-rejoin.c -o udp-rejoin`). Use an isolated test network.
+Connect the host to the router's WAN side and allow UDP port 48765 from
+the expected source (router WAN address with NAT, client address otherwise).
+Start the listener first, reconnect the client to the 5 GHz AP, then send
+as soon as the route is ready. On a multihomed client check that the route
+from CLIENT_IP to HOST_IP uses Wi-Fi.
+
+```sh
+# Wired host, one run per invocation
+./udp-rejoin listen HOST_IP EXPECTED_SOURCE_IP
+# Wireless client
+./udp-rejoin send CLIENT_IP HOST_IP
+```
+
+Compare with a repeat on an established connection. The client times the
+setup exchange separately, then sends 10,000 numbered 1200-byte UDP payloads
+at a target interval of 1 ms. Scheduling stalls can extend the run. Starting
+the clock before the reply can turn a 120 ms setup delay into a burst of
+about 120 packets. Record the sender's elapsed time and the listener's
+counts (it waits two seconds for late packets). This checks paced traffic
+only. A clean run leaves burst loss and peak throughput untested.
 
 One cause is fixed by `mt76-rx-amsdu.patch`: with WED on, frames arrive in
 802.11 format, and mac80211 dropped the later parts of a retransmitted A-MSDU as
