@@ -11,10 +11,11 @@ Build a clean slot A rootfs for Linux 6.12.122. Leave the recovery slot intact.
   `luci-proto-wireguard`, `tc-tiny`, `wpad`, `wifi-scripts`, `iw`, `iwinfo`, `wireless-regdb`), image 8's finalize/boot
   guard/rescue, image 8's tools with updated SDK helpers (modem programs, Cellular page, telstra-at/-gpio, telstra-data/-modem/-antenna),
   and the 6.12 parts in `openwrt612/files/`:
-  * `02_network`: model name (`Telstra 5G Modem 2 (Arcadyan AW1000 Ultra)`), LAN = lan0-lan4, `wanb` = eth0 (WAN socket, DHCP, metric 20); `wan` = 5G (proto telstra, metric 10)
+  * `02_network`: model name (`Telstra 5G Modem 2 (Arcadyan AW1000 Ultra)`), LAN = lan1-lan4, `wanb` = eth0 (WAN socket, DHCP, metric 20); `wan` = 5G (proto telstra, metric 10)
   * `91-telstra-mac`: the router's own MACs (nvcfg lan_mac → br-lan, wan_mac → eth0)
   * `93-telstra-firewall`: keeps Software Flow Offload disabled by default (avoids raw-IP `ccmni1` UDP gaming jitter; toggleable in LuCI)
   * `99-telstra-hardening.conf`: `vm.mmap_rnd_bits=24`, `BBR`, 4 MiB socket buffers, `netdev_max_backlog=4096`
+  * `telstra-flow` + `etc/hotplug.d/net/98-telstra-flow` restore a recreated main AP to an existing fw4 hardware flowtable when netifd keeps the LAN bridge up. The helper checks the interface index, bridge membership and fw4's generated device list. It skips pending firewall edits and leaves software-only flowtables alone.
   * `telstra-tune` + `etc/hotplug.d/net/99-telstra-tune`: pins 5G `DPMAIF_AP`/`CCIF_AP_DATA` IRQs to CPU 1, sets RPS (`ccmni1` → CPU 2 single-core to avoid UDP reordering, `phy0-ap0` → CPU 2, `phy1-ap0` → CPU 3, `eth1` left on CPU 0), and attaches `fq_codel` on `ccmni1` (`CAKE` + `tc-tiny` stay built in for optional bandwidth-capped SQM)
   * `telstra-wifi`: calibration copies to /tmp/telstra-fw, then signed mt7915e; OpenWrt's own Wi-Fi config (LuCI), off on first start
   * `telstra.sh`: IPv6 via a DHCPv6 child (`wan_6`, extendprefix: the /64 goes to the LAN)
@@ -25,7 +26,7 @@ Build a clean slot A rootfs for Linux 6.12.122. Leave the recovery slot intact.
   * `telstra-monitor`: + data-path check; `telstra-leds`: mac80211 + LIGHT toggle (45 s AT signal poll); `telstra-buttons`: gpio-keys →
     /etc/rc.button (reset: short = restart, 5 s = factory reset; lights; wps)
   * `telstra-kernel-612.apk` (built by `openwrt612/make-stub-apk.sh`): stand-in for built-in nftables/SQM/WireGuard/802.1Q/PPP/TUN kmods (verified against kernel config)
-  * `lib/upgrade/platform.sh`: 6.12 slot-A sysupgrade handler (`telstra-meteor2-612-p28-v2`), writes only `rootfs_a`, verifies kernel ELF notes and exact mt76, mt76-connac-lib and mt7915e module matches with the running kernel (kernel updates still go through `slotA-trial-mac.sh`)
+  * `lib/upgrade/platform.sh`: 6.12 slot-A sysupgrade handler (`telstra-meteor2-612-p28-v2`), writes only `rootfs_a`, verifies kernel ELF notes and exact mt76, mt76-connac-lib, mt7915e and (when modular) nft_flow_offload module matches with the running kernel (kernel updates still go through `slotA-trial-mac.sh`)
 * Flash (kernel + rootfs): `upgrade/slotA-trial-mac.sh` from slot B (`kernel`, `prepare`, `TRIES=1 trial`, `commit`), or `owrt` from the 6.12 test system.
 
 ## Package management and hardware limits
@@ -57,6 +58,36 @@ wired LAN management connection. Leave the built-in mobile interface
 The package includes pppd and its PPPoE plugin. The test concentrator is
 not shipped. A local client/server session over a virtual Ethernet pair
 verified negotiation, IPv4 addressing and traffic in both directions.
+
+## Optional storage on Meteor2
+
+The image leaves the stock `user_data` partition locked. An optional
+[init script](../integrations/user-data/telstra-user) can expose its
+`openwrt-user` directory at `/mnt/user` for root. This is separate from
+the overlay and does not increase the space for installed packages.
+
+**Back up p50 first.** Only use this with a trusted, healthy stock filesystem.
+It makes the entire partition writable at the block level while running.
+Ext4 can replay its journal and update metadata. The two systems share
+free space, so leave room for stock updates. Stock resets can erase these
+files. Do not combine this with fstab or other automounters for p50.
+
+For Linux 6.12, copy the script to `/etc/init.d/telstra-user` on the router.
+Run these commands as root to try it for this boot:
+
+```sh
+chmod 755 /etc/init.d/telstra-user
+/etc/init.d/telstra-user start && df -h /mnt/user
+```
+
+The service checks the board, the startup storage checks, the known p50
+layout and ext4 type. It requires an empty mount point and a root-owned
+mode 0700 directory on p50 (created if missing). It never formats p50.
+If the checks fail, inspect the layout and mounts before proceeding.
+
+Use `/etc/init.d/telstra-user enable` for subsequent boots. To undo, disable
+the service, close files and run `/etc/init.d/telstra-user stop`. Check that
+`blockdev --getro /dev/mmcblk0p50` prints 1. Stopping leaves the files intact.
 
 ## Mobile interface
 
@@ -92,6 +123,21 @@ back immediately. Three explicit
 registration failures trigger recovery independently.
 A busy MIPC channel does not count as lost registration.
 
+### LTE carrier aggregation
+
+The Cellular page shows the profile read from the modem. Factory is the
+default, including when `network.wan.lte_ca` is absent. Extended skips the
+regional combination filter, while keeping RF capability checks enabled.
+It cannot guarantee any particular combination or speed. Changing profiles
+can interrupt service briefly. Keep another way to reach the router.
+
+Use the page or set `option lte_ca 'extended'` on the Telstra WAN interface
+and reload the network. To undo it, choose Factory or remove the option
+and reload. Check the actual setting with `telstra-ca` (no arguments).
+The dialer applies the setting before dialing. If verification fails it
+tries the factory profile and continues connecting. Check `logread` for
+warnings. The read-only AT interface is unchanged.
+
 After a crash or lockup, the kernel log of the last start is saved in
 `/root/crash-logs` (newest three, readable by root only). Read one with
 `zcat /root/crash-logs/1.gz`. After a software reset it is complete. After a
@@ -125,6 +171,19 @@ controls. Turn off automatic band steering before manual edits. The add-on:
 `apk del` does not remove all of it: also delete `/etc/apk/keys/5gmodem.pem`, its line in
 `/etc/apk/repositories.d/customfeeds.list`, `/etc/config/5gmodem` and `/etc/5gmodem`, and undo the firewall and
 dnsmasq changes.
+
+### Flow offloading in LuCI
+
+New kernel builds ship a signed `nft_flow_offload.ko` loaded at boot so the
+standard **Network → Firewall** page can detect flow offloading. Loading the
+module leaves firewall settings unchanged. Software offloading is disabled by
+default because it caused UDP jitter on the cellular interface (`ccmni1`).
+Optional [Ethernet PPE](../KERNEL_PORT.md#ethernet-ppe) hardware offloading
+covers IPv4 TCP and UDP between the wired WAN and LAN ports. Wi-Fi WED stays off by default.
+
+Published kernels through owrt18 have this feature built in. They can still
+be used to build a rootfs, but LuCI may hide the selector. To switch to the
+module, install the matching kernel and rootfs together as described below.
 
 ### Upgrading from a different kernel
 
@@ -185,3 +244,13 @@ registration. Check `ifstatus wan` after reconnection.
 Use only with the matching kernel containing the DPMAIF MMIO dump fix.
 Do not copy the commands to older firmware. Stopping the modem on an older
 kernel can reboot the router.
+
+### Ethernet port names on Meteor2
+
+The four sockets labelled LAN 1 through LAN 4 are MT7531 ports 0 through 3.
+Port 4 has no socket. Port 6 remains the CPU link to eth1. The separate
+2.5 GbE socket is eth0. Upgrade the kernel/DTB and root filesystem together.
+The previous five-port default bridge is migrated automatically. For custom
+VLANs, bridge membership or per-port rules, translate the old lan0 through
+lan3 to lan1 through lan4 respectively before switching over. The old lan4
+was unused.

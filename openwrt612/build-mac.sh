@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 I8=${1:?image 8 root folder or raw image 8 .img}; V=${2:-23}; C=${BUILD_CONTAINER:-telstra-build}
-for tool in telstra-at telstra-bands telstra-power; do
+for tool in telstra-at telstra-bands telstra-power telstra-ca; do
     sum=$(cat "full/at/$tool.c" full/at/mipc.h | shasum -a 256 | cut -d' ' -f1)
     [ -s "out/$tool" ] && [ -x "out/$tool" ] && [ "$(cat "out/$tool.src-sha256")" = "$sum" ] || {
         echo "Missing or stale out/$tool. Rebuild with ./build.sh setup first." >&2
@@ -43,15 +43,17 @@ done
 # 2. the Cellular page from this repo (image 8 ships an older copy), then the 6.12 replacements and additions
 for p in usr/libexec/rpcd/telstra-cell usr/share/luci/menu.d/luci-app-telstra-cell.json usr/share/rpcd/acl.d/luci-app-telstra-cell.json \
 	www/luci-static/resources/view/telstra/cellular.js; do cp -a "full/cell/$p" "$R/$p"; done
+# the modem service from this repo: an existing image 8 keeps the copy it was built with
+install -m 755 full/hw/etc/init.d/telstra-modem "$R/etc/init.d/telstra-modem"
 cp -a openwrt612/files/. "$R/"
-install -m 755 out/telstra-at out/telstra-bands out/telstra-power "$R/usr/libexec/telstra/"
+install -m 755 out/telstra-at out/telstra-bands out/telstra-power out/telstra-ca "$R/usr/libexec/telstra/"
 # 3. MT7915 firmware (linux-firmware, kernel.org; OpenWrt 25.12 has no package of it for this target)
 W=kernel-port/out/wifi-firmware/mediatek; mkdir -p "$R/lib/firmware/mediatek"
 for f in mt7915_rom_patch.bin mt7915_wm.bin mt7915_wa.bin; do cp "$W/$f" "$R/lib/firmware/mediatek/"; done
 # the official signed regulatory database (wireless-regdb, signed by wens, whose key the kernel has)
 openssl cms -verify -inform DER -in "${W%/mediatek}/regulatory.db.p7s" -content "${W%/mediatek}/regulatory.db" -binary -noverify -out /dev/null 2>/dev/null || { echo "regulatory.db signature does not verify"; exit 1; }
 cp "${W%/mediatek}/regulatory.db" "${W%/mediatek}/regulatory.db.p7s" "$R/lib/firmware/"
-# 4. the kernel's Wi-Fi modules (everything else is built in)
+# 4. signed kernel modules and optional GNSS runtime
 KV=$(sed -n 's/^# Linux\/arm64 \([^ ]*\) Kernel Configuration$/\1/p' "$KO/config"); [ "$KV" = 6.12.122 ] || { echo "Rebuild the 6.12.122 kernel and modules" >&2; exit 1; }
 bash openwrt612/stage-kernel.sh "$KO" "$R"
 cp "$KO/config" "$S/kernel.config"
