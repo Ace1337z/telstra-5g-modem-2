@@ -914,13 +914,16 @@ existing WO firmware extraction procedure. It adds no firmware files.
 Test with a wired management connection and a known working fallback.
 Enable hardware flow offloading in fw4 and use the one-boot WED RX option
 described below. Check `nft list flowtable inet fw4 ft` after association.
-The AP and ccmni1 must both be present. If an AP was missing during a radio
+The AP and the current mobile WAN device must both be present. If an AP was missing during a radio
 restart, wait for association and reload the firewall before starting a new flow.
 
 For untagged routed IPv4 traffic, WDMA0 feeds PPE0 and WDMA1 feeds PPE1.
-The cellular egress is MDMA port 10 on CCMNI channel 1. Modem ingress uses
-PPE1. Other cellular channels, VLAN, PPPoE, IPv6 and bridged traffic are
-outside this test. Hardware forwarding can bypass CAKE and software counters.
+The modem can assign a different CCMNI instance on each call. MDMA port
+10 needs its DPMAIF channel (the CCMNI instance index) in MINFO bits 11:4,
+not the call ID. Modem ingress uses PPE1. With more than one open raw-IP
+channel, new cellular flows stay in software and the previous bindings
+are flushed because PPE1 cannot distinguish identical tuples on two PDNs.
+VLAN, PPPoE, IPv6 and bridged traffic are outside this test. Hardware forwarding can bypass CAKE and software counters.
 
 The WO processors need device and BSS updates as well as STA_REC. Without
 those updates, the RTQM R2H counter followed every frame even with translated
