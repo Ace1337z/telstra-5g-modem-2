@@ -5,7 +5,12 @@ out=${1:?output directory required}
 dt=mt6890-meteor2.dtb
 mt=drivers/net/wireless/mediatek/mt76
 grep -qx 'CONFIG_MODULE_SIG_FORCE=y' .config
-grep -qx 'CONFIG_MT7915E=m' .config
+if grep -qx CONFIG_CFG80211_HEADERS=y .config; then
+    wifi=(owrt-wifi/{compat,cfg80211,mac80211,mt76,mt76-connac-lib,mt7915e})
+else
+    grep -qx 'CONFIG_MT7915E=m' .config
+    wifi=("$mt/mt76" "$mt/mt76-connac-lib" "$mt/mt7915/mt7915e")
+fi
 strip=$(command -v "${CROSS_COMPILE:-aarch64-linux-gnu-}strip" || command -v strip)
 objcopy=$(command -v "${CROSS_COMPILE:-aarch64-linux-gnu-}objcopy" || command -v objcopy)
 mkdir -p "$out"
@@ -31,7 +36,7 @@ fdtput -d "$stage/$safe" /soc/mmc@11230000 mmc-hs200-1_8v mmc-hs400-1_8v hs400-d
 "$objcopy" -j .notes -O binary vmlinux "$stage/kernel.notes"
 test -s "$stage/kernel.notes"
 grep -qx 'CONFIG_NFT_FLOW_OFFLOAD=m' .config
-for mod in "$mt/mt76" "$mt/mt76-connac-lib" "$mt/mt7915/mt7915e" net/netfilter/nft_flow_offload; do
+for mod in "${wifi[@]}" net/netfilter/nft_flow_offload; do
     file="$stage/modules/${mod##*/}.ko"
     "$strip" --strip-debug -o "$file" "$mod.ko"
     scripts/sign-file sha256 certs/signing_key.pem certs/signing_key.x509 "$file"

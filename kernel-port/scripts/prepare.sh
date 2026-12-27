@@ -18,6 +18,11 @@ if [ "${PROFILE:-}" = openwrt ]; then
         patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-wo.patch &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-wo-restart.patch &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt76-rx-amsdu.patch)
+    if [ "${OPENWRT_WIFI:-0}" = 1 ]; then
+        source /p/scripts/wifi/openwrt.sh
+        owrt_git show "$rev:target/linux/generic/pending-6.12/731-net-permit-ieee80211_ptr-even-with-no-CFG82111-suppo.patch" |
+            patch --batch --fuzz=0 -p1 -d /k/linux
+    fi
     echo '#include "mt6890-meteor2-usb.dtsi"' >> /k/linux/arch/arm64/boot/dts/mediatek/mt6890-meteor2.dts
 fi
 cd /k/linux

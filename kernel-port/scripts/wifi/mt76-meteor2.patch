@@ -1,0 +1,112 @@
+--- a/dma.c
++++ b/dma.c
+@@ -551,7 +551,8 @@
+ 		/* the WO MCU owns the RX path only on WED v2, on newer
+ 		 * versions this buf1 bit carries no drop information
+ 		 */
+-		if (drop && dev->mmio.wed.version == 2)
++		if (drop && dev->mmio.wed.version == 2 &&
++		    mtk_wed_get_rx_capa(&dev->mmio.wed))
+ 			*drop |= !!(buf1 & MT_DMA_CTL_WO_DROP);
+ #endif
+ 	} else {
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -1569,7 +1569,8 @@
+ 
+ 	while ((skb = __skb_dequeue(&dev->rx_skb[q])) != NULL) {
+ 		mt76_check_sta(dev, skb);
+-		if (mtk_wed_device_active(&dev->mmio.wed) ||
++		if ((mtk_wed_device_active(&dev->mmio.wed) &&
++		     !mtk_wed_sw_reorder(&dev->mmio.wed)) ||
+ 		    mt76_npu_device_active(dev))
+ 			__skb_queue_tail(&frames, skb);
+ 		else
+--- a/mt7915/eeprom.c
++++ b/mt7915/eeprom.c
+@@ -2,6 +2,8 @@
+ /* Copyright (C) 2020 MediaTek Inc. */
+ 
+ #include <linux/firmware.h>
++#include <linux/of.h>
++#include <linux/pci.h>
+ #include <linux/moduleparam.h>
+ #include "mt7915.h"
+ #include "eeprom.h"
+@@ -128,6 +130,30 @@
+ 	ret = mt76_eeprom_init(&dev->mt76, eeprom_size);
+ 	if (ret < 0)
+ 		return ret;
++
++	/* The board's calibration, per PCI domain (meteor2) */
++	if (!ret && dev_is_pci(dev->mt76.dev) && is_mt7915(&dev->mt76) &&
++	    of_machine_is_compatible("telstra,meteor2")) {
++		const struct firmware *fw = NULL;
++		int domain = pci_domain_nr(to_pci_dev(dev->mt76.dev)->bus);
++		u8 *eeprom = dev->mt76.eeprom.data;
++		char name[48];
++
++		snprintf(name, sizeof(name), "mediatek/meteor2-eeprom-%04x.bin", domain);
++		if ((domain == 0 || domain == 1) &&
++		    !request_firmware_direct(&fw, name, dev->mt76.dev) &&
++		    fw->size >= eeprom_size) {
++			memcpy(eeprom, fw->data, eeprom_size);
++			/* each chip's band, as the stock driver's profiles: pcie0 = 5 GHz, pcie1 = 2.4 GHz (the board's
++			 * EEPROMs leave it unset, which reads as dual band: OpenWrt then put both radios on 5 GHz) */
++			u8p_replace_bits(&eeprom[MT_EE_WIFI_CONF],
++					 domain ? MT_EE_BAND_SEL_2GHZ : MT_EE_BAND_SEL_5GHZ,
++					 MT_EE_WIFI_CONF0_BAND_SEL);
++			dev_info(dev->mt76.dev, "EEPROM from %s\n", name);
++			ret = 1;
++		}
++		release_firmware(fw);
++	}
+ 
+ 	if (ret) {
+ 		dev->flash_mode = true;
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -408,7 +408,10 @@
+ 
+ 	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
+ 	ieee80211_hw_set(hw, SUPPORTS_TX_ENCAP_OFFLOAD);
+-	ieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);
++#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++	if (!mtk_wed_device_active(&mdev->mmio.wed) || !mtk_wed_sw_reorder(&mdev->mmio.wed))
++#endif
++		ieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);
+ 	ieee80211_hw_set(hw, SUPPORTS_MULTI_BSSID);
+ 	ieee80211_hw_set(hw, WANT_MONITOR_VIF);
+ 	ieee80211_hw_set(hw, SUPPORTS_TX_FRAG);
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -1298,7 +1298,8 @@
+ 			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_PACKETS);
+ 		}
+ 
+-		if (mtk_wed_get_rx_capa(&phy->dev->mt76.mmio.wed)) {
++		if (mtk_wed_get_rx_capa(&phy->dev->mt76.mmio.wed) &&
++		    !mtk_wed_sw_reorder(&phy->dev->mt76.mmio.wed)) {
+ 			sinfo->rx_bytes = msta->wcid.stats.rx_bytes;
+ 			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BYTES64);
+ 
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -664,7 +664,7 @@
+ 					 MT_RXQ_WED_RING_BASE;
+ 		wed->wlan.wpdma_rx_glo = pci_resource_start(pci_dev, 0) +
+ 					 MT_WPDMA_GLO_CFG;
+-		wed->wlan.wpdma_rx[0] = pci_resource_start(pci_dev, 0) +
++		wed->wlan.wpdma_rx = pci_resource_start(pci_dev, 0) +
+ 					MT_RXQ_WED_DATA_RING_BASE;
+ 	} else {
+ 		struct platform_device *plat_dev = pdev_ptr;
+@@ -687,7 +687,7 @@
+ 		wed->wlan.wpdma_tx = res->start + MT_TXQ_WED_RING_BASE;
+ 		wed->wlan.wpdma_txfree = res->start + MT_RXQ_WED_RING_BASE;
+ 		wed->wlan.wpdma_rx_glo = res->start + MT_WPDMA_GLO_CFG;
+-		wed->wlan.wpdma_rx[0] = res->start + MT_RXQ_WED_DATA_RING_BASE;
++		wed->wlan.wpdma_rx = res->start + MT_RXQ_WED_DATA_RING_BASE;
+ 	}
+ 	wed->wlan.nbuf = MT7915_HW_TOKEN_SIZE;
+ 	wed->wlan.tx_tbit[0] = is_mt7915(&dev->mt76) ? 4 : 30;

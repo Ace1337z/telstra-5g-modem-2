@@ -57,6 +57,29 @@ int main(void) {
                                input=source, text=True, check=True)
                 subprocess.run([exe], check=True)
 
+    def test_backports_init(self):
+        wifi = (HERE / 'files/usr/sbin/telstra-wifi').read_text()
+        body = wifi[wifi.index('if [ -e "$K/cfg80211.ko"'):wifi.index('first=""')]
+        with tempfile.TemporaryDirectory() as work:
+            shell = """
+K=$1
+iw() { echo iw "$@"; }
+insmod() { basename "$1"; test -s "$1"; }
+log() { :; }
+""" + body.replace('/sys/module/', work + '/sys/module/')
+            def run():
+                return subprocess.run(['sh', '-ec', shell, 'test', work],
+                                      capture_output=True, text=True)
+            self.assertEqual(run().stdout.strip(), 'iw reg reload')
+            modules = ['compat.ko', 'cfg80211.ko', 'mac80211.ko']
+            for name in modules:
+                (Path(work) / name).write_text(name)
+            result = run()
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout.splitlines(), modules)
+            (Path(work) / 'compat.ko').unlink()
+            self.assertNotEqual(run().returncode, 0)
+
     def test_loader(self):
         wifi = (HERE / 'files/usr/sbin/telstra-wifi').read_text()
         body = wifi[wifi.index('wed=0'):wifi.index('log "radios:')]

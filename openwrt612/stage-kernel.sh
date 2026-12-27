@@ -11,6 +11,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 dest="$root/lib/modules/$kv"
 mkdir -p "$dest" "$root/etc"
 modules=(mt76 mt76-connac-lib mt7915e)
+if grep -qx CONFIG_CFG80211_HEADERS=y "$ko/config"; then
+    modules+=(compat cfg80211 mac80211)
+fi
 # Released kernels through owrt18 have the nftables expression built in.
 if grep -qx CONFIG_NFT_FLOW_OFFLOAD=m "$ko/config"; then
     modules+=(nft_flow_offload)
