@@ -710,6 +710,31 @@ if "Meteor2: continue" not in t:
         t = t.replace(old, new)
     write(LX, t)
 
+# 13a. On MT6890 the companion PHY retains its mode across an administrative
+# stop. Match its lifetime in LynxI so a reopen doesn't reset half the path.
+if "mpcs->keep_mode" not in t:
+    for old, new in (
+        (" * @flags:                 Flags indicating hardware properties\n",
+         " * @flags:                 Flags indicating hardware properties\n"
+         " * @keep_mode:             Companion analog PHY stays configured on stop\n"),
+        ("\tu32\t\t\tflags;\n};", "\tu32\t\t\tflags;\n\tbool\t\t\tkeep_mode;\n};"),
+        ("\tmpcs->interface = PHY_INTERFACE_MODE_NA;\n}",
+         "\t/* MT6890 keeps the analog PHY live across phylink_stop(). Resetting\n"
+         "\t * only the digital PCS on a same-mode restart stalls shared QDMA TX.\n"
+         "\t * A real interface change still takes the full configuration path.\n"
+         "\t */\n"
+         "\tif (!mpcs->keep_mode)\n"
+         "\t\tmpcs->interface = PHY_INTERFACE_MODE_NA;\n}"),
+        ("\tmpcs->flags = flags;\n",
+         "\tmpcs->flags = flags;\n"
+         '\tmpcs->keep_mode = of_device_is_compatible(dev->of_node, "mediatek,mt6890-eth") &&\n'
+         '\t\t\t  of_property_present(dev->of_node, "mediatek,sgmiisys_phy");\n'),
+    ):
+        if t.count(old) != 1:
+            sys.exit(f"{LX}: unexpected PCS mode anchor {old!r}")
+        t = t.replace(old, new)
+    write(LX, t)
+
 # ---------------------------------------------------------------------------
 # 14. MT6890 QDMA is the NETSYS v2 QDMA, mapped at the v1 base (0x1800), while PDMA RX, the PSE and the rest are v1.
 #     Evidence (vendor 4.19 driver for MT6890): 8-word TX descriptor (struct mtk_tx_dma txd1..txd8) with
