@@ -64,6 +64,76 @@ int main(void)
 }
 """)
 
+    def test_mobile_channel_handover(self):
+        src = additions('ccmni/ccmni.c')
+        helper = src[src.index('static unsigned long med_channels;'):].split('#endif', 1)[0]
+        ident = 'int med_channel(' + src.split('int med_channel(', 1)[1].split('\n}', 1)[0] + '\n}'
+        ppe = additions('mtk_ppe_offload.c')
+        word, = [l.strip().split(' = ', 1)[1] for l in ppe.splitlines()
+                 if 'foe.ipv4.l2.minfo =' in l]
+        self.assertIn('med_channel_active(channel)', additions('medmcu/transport.c'))
+        self.assertIn('med_channel_active(med_channel(idev))', ppe)
+        self.assertIn('med_channel_active(out_channel)', ppe)
+        self.assertIn('med_channel(dev) < 0', ppe)
+        self.assertIn('med_channel_update(dev, true)', src)
+        self.assertIn('med_channel_update(dev, false)', src)
+        self.run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#define BITS_PER_LONG (sizeof(unsigned long) * 8)
+#define BIT(x) (1ul << (x))
+#define READ_ONCE(v) (v)
+#define WRITE_ONCE(v,x) ((v)=(x))
+#define GENMASK(h,l) ((BIT((h)+1)-1)&~(BIT(l)-1))
+#define FIELD_PREP(m,x) (((x)<<__builtin_ctzl(m))&(m))
+#define MD_SYS1 0
+#define ARPHRD_RAWIP 519
+#define net_eq(a,b) ((a)==(b))
+#define dev_net(d) ((d)->net)
+#define netdev_priv(d) ((struct ccmni_instance *)&(d)->c)
+static int init_net, other, ccmni_netdev_ops;
+struct ccmni_instance {int index, md_id;};
+struct net_device {
+    const int *netdev_ops, *net;
+    int type;
+    struct ccmni_instance c;
+};
+static int flushes;
+static void med_flush_flows(void) { flushes++; }
+static bool is_power_of_2(unsigned long n) { return n && !(n & (n-1)); }
+""" + ident + helper + """
+int main(void)
+{
+    struct net_device d = {&ccmni_netdev_ops, &init_net, ARPHRD_RAWIP, {0, 0}};
+    assert(med_channel(NULL) == -1);
+    assert(!med_channel_active(-1) && !med_channel_active(255));
+    for (int i=0; i<=20; i++) {
+        struct net_device b = d;
+        d.c.index = i;
+        b.c.index = (i+1)%21;
+        int out_channel = med_channel(&d);
+        assert(out_channel == i);
+        unsigned info = """ + word + """
+        assert(info == (0x8000u | ((unsigned)i << 4)));
+        med_channel_update(&d, true);
+        assert(med_channel_active(i) && !med_channel_active(b.c.index));
+        med_channel_update(&b, true);
+        assert(!med_channel_active(i) && !med_channel_active(b.c.index));
+        med_channel_update(&d, false);
+        assert(med_channel_active(b.c.index));
+        med_channel_update(&b, false);
+        assert(!med_channels && flushes == 2*(i+1));
+    }
+    d.c.index = -1; assert(med_channel(&d) == -1);
+    d.c.index = 255; assert(med_channel(&d) == -1);
+    d.c.index = 2; d.c.md_id = 1; assert(med_channel(&d) == -1);
+    d.c.md_id = 0; d.net = &other; assert(med_channel(&d) == -1);
+    d.net = &init_net; d.type = 1; assert(med_channel(&d) == -1);
+    d.type = ARPHRD_RAWIP; d.netdev_ops = NULL; assert(med_channel(&d) == -1);
+}
+""")
+
     def test_ring_layout(self):
         source = """
 #include <stdint.h>
