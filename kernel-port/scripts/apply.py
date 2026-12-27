@@ -1309,51 +1309,6 @@ append_line("drivers/nvmem/Makefile", "obj-$(CONFIG_NVMEM) += m2-mtk-devinfo.o",
 append_line("drivers/char/hw_random/Makefile", "obj-$(CONFIG_HW_RANDOM) += m2-mt67xx-rng.o", "m2-mt67xx-rng.o")
 
 # ---------------------------------------------------------------------------
-# 30. MT6890: the DSA conduit (eth1, the fixed 2.5G link to the MT7531) is never taken down again once it is up. A
-#     second phylink stop/start on it (OpenWrt's preinit/netifd, a MAC change) left the transmit path to the switch
-#     dead (QDMA queue 5 never completed; test system and OpenWrt, 2026-12-04). ndo_stop only stops its queues,
-#     ndo_open starts them again; the link, the SerDes and the DMA reference stay as they are.
-# ---------------------------------------------------------------------------
-EH = "drivers/net/ethernet/mediatek/mtk_eth_soc.h"
-t = read(EH)
-if "m2_kept" not in t:
-    a = "struct mtk_mac {\n"
-    if t.count(a) != 1: sys.exit(f"{EH}: struct mtk_mac anchor (30) not found")
-    t = t.replace(a, a + "\tbool\t\t\t\tm2_kept;\t/* apply.py 30: MT6890 conduit stays up */\n")
-    write(EH, t)
-t = read(ETH)
-if "apply.py 30" not in t:
-    a = ("static int mtk_open(struct net_device *dev)\n{\n"
-         "	struct mtk_mac *mac = netdev_priv(dev);\n"
-         "	struct mtk_eth *eth = mac->hw;\n")
-    if t.count(a) != 1: sys.exit(f"{ETH}: mtk_open anchor (30) not found")
-    t = t.replace(a, a)
-    b = "	ppe_num = eth->soc->ppe_num;\n\n	err = phylink_of_phy_connect(mac->phylink, mac->of_node, 0);\n"
-    if t.count(b) != 1: sys.exit(f"{ETH}: mtk_open connect anchor (30) not found")
-    t = t.replace(b, "	ppe_num = eth->soc->ppe_num;\n\n"
-         "	/* apply.py 30: MT6890 DSA conduit already up: only its queues were stopped */\n"
-         "	if (mac->m2_kept) {\n"
-         "		netif_tx_start_all_queues(dev);\n"
-         "		return 0;\n"
-         "	}\n\n"
-         "	err = phylink_of_phy_connect(mac->phylink, mac->of_node, 0);\n")
-    c = ("	if (mtk_uses_dsa(dev) && !eth->prog) {\n"
-         "		for (i = 0; i < ARRAY_SIZE(eth->dsa_meta); i++) {\n")
-    if t.count(c) != 1: sys.exit(f"{ETH}: mtk_open dsa anchor (30) not found")
-    t = t.replace(c, "	if (mtk_uses_dsa(dev) && eth->soc->qdma_v2 && eth->soc->version == 1)\n"
-         "		mac->m2_kept = true;	/* apply.py 30 */\n\n" + c)
-    d = ("static int mtk_stop(struct net_device *dev)\n{\n"
-         "	struct mtk_mac *mac = netdev_priv(dev);\n"
-         "	struct mtk_eth *eth = mac->hw;\n"
-         "	int i;\n\n")
-    if t.count(d) != 1: sys.exit(f"{ETH}: mtk_stop anchor (30) not found")
-    t = t.replace(d, d + "	/* apply.py 30: MT6890 DSA conduit: stop the queues only, keep the link to the switch */\n"
-         "	if (mac->m2_kept) {\n"
-         "		netif_tx_disable(dev);\n"
-         "		return 0;\n"
-         "	}\n\n")
-    write(ETH, t)
-
 # 31. ccmni TCP receive stalls (issue #2): with ENABLE_WQ_GRO and no MODEM_CAP_NAPI (DPMAIF on MT6890) the vendor
 #     driver feeds TCP to napi_gro_receive()/napi_gro_flush() from its own RX path, never from a NAPI poll. On 4.19
 #     that delivered packets at once; since 5.4 GRO queues finished skbs on napi->rx_list (gro_normal_one), which only
