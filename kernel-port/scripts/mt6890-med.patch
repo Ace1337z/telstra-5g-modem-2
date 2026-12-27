@@ -45,37 +45,74 @@
 +obj-$(CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT) += medmcu/
 --- a/drivers/misc/mediatek/ccmni/ccmni.c
 +++ b/drivers/misc/mediatek/ccmni/ccmni.c
-@@ -782,6 +782,10 @@
+@@ -739,6 +739,33 @@
+ 	netdev_stats_to_stats64(storage, &dev->stats);
+ }
+ 
++#ifdef CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT
++#include <linux/mt6890_med.h>
++
++/* ndo_open and ndo_stop run under RTNL. PPE1 matches only the IPv4
++ * tuple, without a PDN discriminator. Fall back while calls overlap.
++ */
++static unsigned long med_channels;
++
++bool med_channel_active(int channel)
++{
++	return (unsigned int)channel < BITS_PER_LONG &&
++	       READ_ONCE(med_channels) == BIT(channel);
++}
++
++static void med_channel_update(const struct net_device *dev, bool up)
++{
++	unsigned long old = med_channels;
++	int channel = med_channel(dev);
++
++	if (channel < 0)
++		return;
++	WRITE_ONCE(med_channels, up ? old | BIT(channel) : old & ~BIT(channel));
++	if (is_power_of_2(old))
++		med_flush_flows();
++}
++#endif
++
+ static int ccmni_open(struct net_device *dev)
+ {
+ 	struct ccmni_instance *ccmni =
+@@ -753,6 +780,9 @@
+ 		return -1;
+ 	}
+ 
++#ifdef CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT
++	med_channel_update(dev, true);
++#endif
+ 	netif_carrier_on(dev);
+ 
+ 	netif_tx_start_all_queues(dev);
+@@ -782,6 +812,7 @@
  	return 0;
  }
  
 +
-+#ifdef CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT
-+#include <linux/mt6890_med.h>
-+#endif
  static int ccmni_close(struct net_device *dev)
  {
  	struct ccmni_instance *ccmni =
-@@ -803,6 +807,11 @@
+@@ -803,6 +834,10 @@
  		atomic_set(&ccmni_tmp->usage, usage_cnt);
  	}
  
 +
 +#ifdef CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT
-+	if (med_channel(dev) == 1)
-+		med_flush_flows();
++	med_channel_update(dev, false);
 +#endif
  	netif_tx_disable(dev);
  
  	if (unlikely(ccmni_ctl->ccci_ops->md_ability & MODEM_CAP_NAPI))
-@@ -1346,7 +1355,15 @@
+@@ -1346,7 +1381,12 @@
  	return 0;
  }
  
 +
-+#ifdef CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT
-+#include <linux/mt6890_med.h>
-+#endif
  static const struct net_device_ops ccmni_netdev_ops = {
 +#ifdef CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT
 +	.ndo_setup_tc = med_setup_tc,
@@ -84,7 +121,7 @@
  	.ndo_open		= ccmni_open,
  	.ndo_stop		= ccmni_close,
  	.ndo_start_xmit	= ccmni_start_xmit,
-@@ -1673,6 +1690,11 @@
+@@ -1673,6 +1713,11 @@
  	dev->addr_len = ETH_ALEN; /* ethernet header size */
  	dev->priv_destructor = free_netdev;
  	dev->netdev_ops = &ccmni_netdev_ops;
@@ -96,7 +133,7 @@
  	dev->ethtool_ops = &ethtool_ops;
  	eth_hw_addr_random(dev);
  }
-@@ -2368,3 +2390,16 @@
+@@ -2405,3 +2450,22 @@
  MODULE_AUTHOR("MTK CCCI");
  MODULE_DESCRIPTION("CCCI ccmni driver v0.1");
  MODULE_LICENSE("GPL");
@@ -110,6 +147,12 @@
 +	    !net_eq(dev_net(dev), &init_net))
 +		return -1;
 +	c = netdev_priv(dev);
++	/* port_net puts this instance index in ccci_h->data[0]. The
++	 * modem call ID, Linux ifindex and device name are unrelated.
++	 */
++	if (dev->type != ARPHRD_RAWIP || c->md_id != MD_SYS1 ||
++	    (unsigned int)c->index >= BITS_PER_LONG)
++		return -1;
 +	return c->index;
 +}
 +#endif
@@ -772,7 +815,7 @@
 +	writel(BIT(31) | 1, base + 0xb4);
 +	if (readl_poll_timeout_atomic(base + 0xb4, val, !(val & BIT(31)), 1, 100))
 +		goto fault;
-+	if (!drop && channel == 1 && h.reason == 0xf)
++	if (!drop && h.reason == 0xf && med_channel_active(channel))
 +		med_ppe_check(h.entry);
 +	return;
 +fault:
@@ -928,24 +971,26 @@
  static int
  mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
  			 int ppe_index)
-@@ -275,7 +284,8 @@
+@@ -275,7 +284,9 @@
  	struct mtk_foe_entry foe;
  	struct mtk_flow_entry *entry;
  	int offload_type = 0;
 -	int wed_index = -1;
 +	int wed_index = -1, wed_in = -1, wed_out = -1;
 +	bool from_med = false, to_med = false;
++	int out_channel = -1;
  	u16 addr_type = 0;
  	u8 l4proto = 0;
  	int err = 0;
-@@ -291,12 +301,20 @@
+@@ -291,12 +302,21 @@
  		if (eth->soc->mt6890_ppe) {
  			rcu_read_lock();
  			idev = dev_get_by_index_rcu(&init_net, match.key->ingress_ifindex);
 -			if (idev && idev != eth->netdev[0] &&
 +
 +#ifdef CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT
-+			from_med = idev && med_channel(idev) == 1 && med_running() && netif_running(idev);
++			from_med = med_channel_active(med_channel(idev)) &&
++				   med_running() && netif_running(idev);
 +#endif
 +			if (idev && !from_med && idev != eth->netdev[0] &&
  			    (mtk_flow_get_dsa_port(&idev) < 0 || idev != eth->netdev[1]))
@@ -962,7 +1007,7 @@
  		}
  		if (mtk_is_netsys_v2_or_greater(eth)) {
  			idev = __dev_get_by_index(&init_net, match.key->ingress_ifindex);
-@@ -335,9 +353,7 @@
+@@ -335,9 +355,7 @@
  		return -EOPNOTSUPP;
  	}
  
@@ -973,14 +1018,16 @@
  	if (eth->soc->mt6890_ppe &&
  	    (addr_type != FLOW_DISSECTOR_KEY_IPV4_ADDRS ||
  	     (l4proto != IPPROTO_TCP && l4proto != IPPROTO_UDP) ||
-@@ -418,6 +434,41 @@
+@@ -418,6 +436,43 @@
  		}
  	}
  
 +
 +#ifdef CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT
-+	to_med = eth->soc->mt6890_ppe && med_channel(odev) == 1 &&
-+		 med_running() && netif_running(odev);
++	if (eth->soc->mt6890_ppe)
++		out_channel = med_channel(odev);
++	to_med = med_channel_active(out_channel) && med_running() &&
++		 netif_running(odev);
 +	if (to_med) {
 +		static const u8 mdma_mac[ETH_ALEN] = { 0, 0, 0, 1, 0, 0 };
 +
@@ -1015,7 +1062,7 @@
  	if (!is_valid_ether_addr(data.eth.h_source) ||
  	    !is_valid_ether_addr(data.eth.h_dest))
  		return -EINVAL;
-@@ -513,17 +564,28 @@
+@@ -513,18 +568,30 @@
  		/* wired to Wi-Fi through WED, or between the wired networks */
  		if (!out)
  			return -EOPNOTSUPP;
@@ -1033,7 +1080,8 @@
 +		foe.ipv4.ib2 &= ~(MTK_FOE_IB2_PORT_MG | MTK_FOE_IB2_PORT_AG);
 +		foe.ipv4.ib2 |= FIELD_PREP(MTK_FOE_IB2_PORT_AG, 4);
 +		foe.ipv4.l2.winfo = 0;
-+		foe.ipv4.l2.minfo = BIT(15) | BIT(4); /* network type 0, CCCI 1 */
++		/* MINFO valid, network type 0, DPMAIF channel in bits 11:4. */
++		foe.ipv4.l2.minfo = BIT(15) | FIELD_PREP(GENMASK(11, 4), out_channel);
 +		err = mtk_foe_entry_set_pse_port(eth, &foe, 10);
 +	} else {
 +		err = mtk_flow_set_output_device(eth, &foe, odev, data.eth.h_dest,
@@ -1041,13 +1089,14 @@
 +	}
  	if (err)
  		return err;
-+
+ 
 +	if (from_med && wed_out != wed_index)
 +		return -EOPNOTSUPP;
- 
++
  	if (wed_index >= 0) {
  		err = mtk_wed_flow_add(wed_index);
-@@ -784,7 +846,132 @@
+ 		if (err)	/* positive: the driver could not free its tokens */
+@@ -784,7 +851,132 @@
  {
  	if (!eth->ppe[id] || !eth->ppe[id]->foe_table)
  		return 0;
@@ -1151,7 +1200,7 @@
 +	struct mtk_eth *eth;
 +	int err = -EOPNOTSUPP;
 +
-+	if (type != TC_SETUP_FT || med_channel(dev) != 1)
++	if (type != TC_SETUP_FT || med_channel(dev) < 0)
 +		return err;
 +	mutex_lock(&med_lock);
 +	eth = rcu_dereference_protected(med_eth, lockdep_is_held(&med_lock));
@@ -1389,12 +1438,13 @@
  }
 --- /dev/null
 +++ b/include/linux/mt6890_med.h
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,14 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#pragma once
 +#include <linux/netdevice.h>
 +struct mtk_eth;
 +int med_channel(const struct net_device *dev);
++bool med_channel_active(int channel);
 +bool med_running(void);
 +bool med_eth_ready(void);
 +void __iomem *med_claim_fe(struct device *consumer);
