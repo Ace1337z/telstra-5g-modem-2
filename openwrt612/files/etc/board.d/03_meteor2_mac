@@ -1,10 +1,10 @@
 # Preinit has no verified nvcfg yet. Re-run this board fragment from
 # S05 before Wi-Fi detection or netifd. Explicit UCI addresses take priority.
-[ -f /tmp/telstra/OK ] || exit 0
+[ -f /tmp/telstra/nvcfg-ok ] || exit 0
 . /lib/functions/uci-defaults.sh
 read_mac() {
     local addr
-    [ -s "$1" ] || return 1
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || return 1
     addr=$(tr -d '\000\r\n' < "$1" | tr A-F a-f)
     echo "$addr" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$' &&
         [ "$addr" != 00:00:00:00:00:00 ] && echo "$addr"

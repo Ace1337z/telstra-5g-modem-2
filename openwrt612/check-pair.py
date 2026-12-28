@@ -102,6 +102,8 @@ def main():
             and b'bootguard' in read('etc/preinit'), 'Unexpected system or missing bootguard')
     modules = ['mt76', 'mt76-connac-lib', 'mt7915e']
     config = (args.notes.parent / 'config').read_text().splitlines()
+    if 'CONFIG_CFG80211_HEADERS=y' in config:
+        modules.extend(['compat', 'cfg80211', 'mac80211'])
     if 'CONFIG_NFT_FLOW_OFFLOAD=m' in config:
         modules.append('nft_flow_offload')
         require(read('etc/modules.d/25-nft-offload').strip() == b'nft_flow_offload',

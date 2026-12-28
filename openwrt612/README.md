@@ -64,7 +64,26 @@ The package includes pppd and its PPPoE plugin. The test concentrator is
 not shipped. A local client/server session over a virtual Ethernet pair
 verified negotiation, IPv4 addressing and traffic in both directions.
 
+## MCF journal recovery on Meteor2
+
+Wi-Fi and the modem both wait for `telstra-data` to verify the vendor data.
+If an active-slot MCF partition needs ext4 journal recovery, even a read-only
+mount can fail because the underlying device is write-protected.
+
+At startup `telstra-data` replays the journal on a verified 8 MiB tmpfs
+copy, checks the filesystem and mounts that copy read-only. Clean partitions
+follow the usual direct read-only path. The original MCF stays locked, so
+recovery can repeat on each boot. If the check fails, both services stay off.
+Look for `telstra-data` in `dmesg` before restarting.
+
 ## Optional storage on Meteor2
+
+The early storage check sets `/tmp/telstra/storage-ok` after locking the
+other onboard partitions and identifying the system slot. Once the nvcfg
+copy has been compared and its source unmounted, `nvcfg-ok` allows the
+board MAC defaults and Wi-Fi calibration to load. Failure to open a modem
+partition such as mcf1_a then leaves Wi-Fi and the optional user directory
+available. The modem still requires the complete `/tmp/telstra/OK` check.
 
 The image leaves the stock `user_data` partition locked. An optional
 [init script](../integrations/user-data/telstra-user) can expose its
@@ -77,6 +96,7 @@ Ext4 can replay its journal and update metadata. The two systems share
 free space, so leave room for stock updates. Stock resets can erase these
 files. Do not combine this with fstab or other automounters for p50.
 
+Use the script matching your system build. Earlier builds lack the storage marker.
 For Linux 6.12, copy the script to `/etc/init.d/telstra-user` on the router.
 Run these commands as root to try it for this boot:
 

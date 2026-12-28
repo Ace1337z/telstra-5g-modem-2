@@ -11,6 +11,9 @@ grep -q '^https://downloads.openwrt.org/releases/25[.]12[.]7/' "$T/tmp/repos" ||
 
 echo "### 1. networking, firewall4, SQM, WireGuard & hardening drivers: each must be built into the 6.12 kernel"
 miss=""
+# OPENWRT_WIFI=1 ships cfg80211 and mac80211 as modules. Only the header option is built in.
+wifi_builtin="CFG80211 MAC80211"
+! grep -qx CONFIG_CFG80211_HEADERS=y "$S/kernel.config" || wifi_builtin=CFG80211_HEADERS
 for c in PPP PPP_ASYNC PPP_FILTER PPPOE SLHC CRC_CCITT USB USB_MTU3 USB_MTU3_HOST USB_XHCI_MTK PHY_MTK_TPHY \
     SCSI BLK_DEV_SD USB_STORAGE USB_ACM USB_SERIAL_OPTION USB_NET_CDCETHER USB_NET_RNDIS_HOST USB_NET_QMI_WWAN USB_NET_CDC_MBIM \
     NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_TABLES_NETDEV \
@@ -22,7 +25,7 @@ for c in PPP PPP_ASYNC PPP_FILTER PPPOE SLHC CRC_CCITT USB USB_MTU3 USB_MTU3_HOS
 	NET_CLS_FW NET_CLS_U32 NET_CLS_FLOW NET_CLS_MATCHALL NET_ACT_MIRRED NET_ACT_CTINFO \
 	TCP_CONG_BBR VLAN_8021Q WIREGUARD TUN CRYPTO_CHACHA20_NEON CRYPTO_POLY1305_NEON \
 	SECCOMP NAMESPACES FORTIFY_SOURCE INIT_ON_ALLOC_DEFAULT_ON ZERO_CALL_USED_REGS MODULE_SIG_FORCE \
-	SQUASHFS SQUASHFS_XZ OVERLAY_FS EXT4_FS BLK_DEV_LOOP CFG80211 MAC80211 LEDS_GPIO GPIO_CDEV; do
+	SQUASHFS SQUASHFS_XZ OVERLAY_FS EXT4_FS BLK_DEV_LOOP $wifi_builtin LEDS_GPIO GPIO_CDEV; do
 	grep -qx "CONFIG_$c=y" $S/kernel.config || miss="$miss $c"
 done
 [ -z "$miss" ] && echo "all built in" || { echo "NOT BUILT IN:$miss"; exit 1; }
@@ -90,6 +93,7 @@ ck "no unwanted programs" '[ -z "$(find $R -name "disable_thermal*" -o -name "ql
 ck "no formatting or download commands in our scripts" '! grep -lE "mkfs|githubusercontent|HNXYWIFI|mt_gpio.*41|(mode|dir|out) 41 " $R/usr/sbin/telstra-* $R/etc/init.d/telstra-* $R/lib/netifd/proto/telstra.sh | grep -q .'
 ck "modem programs present (6) and libraries (>=8)" '[ $(ls $R/opt/telstra/bin | wc -l) = 6 ] && [ $(ls $R/opt/telstra/lib | wc -l) -ge 8 ]'
 module_count=3
+! grep -qx CONFIG_CFG80211_HEADERS=y "$S/kernel.config" || module_count=6	# + compat, cfg80211, mac80211
 if grep -qx CONFIG_KEYBOARD_GPIO=y "$S/kernel.config"; then
     ck "legacy input buttons" '[ -x "$R/etc/rc.d/S97telstra-buttons" ] && [ -x "$R/usr/sbin/telstra-buttons" ] && [ -x "$R/etc/rc.button/lights" ]'
 else
