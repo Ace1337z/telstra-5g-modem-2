@@ -3,4 +3,5 @@
 [ "$ACTION" = released ] || exit 0
 mkdir -p /tmp/telstra
 if [ -e /tmp/telstra/leds_off ]; then rm -f /tmp/telstra/leds_off; else : > /tmp/telstra/leds_off; fi
+ubus send telstra.leds '{}'
 exit 0

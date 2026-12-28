@@ -26,6 +26,7 @@ reset_med_sources "$P" /k/linux
 cp -r /p/backport/. /k/linux/
 python3 /p/scripts/apply.py
 if [ "${PROFILE:-}" = openwrt ]; then
+    (cd /k/linux && bash /p/scripts/prepare-buttons.sh /k/buttons-25.12.7)
     python3 /p/scripts/meteor2_kaslr.py
     (cd /k/linux && sha256sum -c /p/scripts/mt6890-ppe.inputs &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-ppe.patch &&
