@@ -8,7 +8,17 @@ log() { logger -t telstra-wifi "$*"; }
 [ -e /tmp/telstra/OK ] && [ -s /mnt/vendor/nvcfg/e2p-5g ] && [ -s /mnt/vendor/nvcfg/e2p-2g ] || { log "Wi-Fi not started: no checked calibration copies"; exit 0; }
 # the kernel tried to load regulatory.db while it was still switching to the real root (no file yet) and does not retry
 # by itself: without this the country rules never load and 5 GHz stays off
-iw reg reload 2>/dev/null
+K=/lib/modules/$(uname -r)
+if [ -e "$K/cfg80211.ko" ] || [ -e "$K/mac80211.ko" ]; then
+	# Backports load on the real root, with the signed regulatory database available.
+	for module in compat cfg80211 mac80211; do
+		[ -d "/sys/module/$module" ] && continue
+		insmod "$K/$module.ko" || { log "failed to load $module"; exit 1; }
+	done
+else
+	# Built-in cfg80211 first tried regulatory.db before the real root was available.
+	iw reg reload 2>/dev/null
+fi
 F=/tmp/telstra-fw; mkdir -p $F/mediatek
 cp /mnt/vendor/nvcfg/e2p-5g $F/mediatek/meteor2-eeprom-0000.bin && cp /mnt/vendor/nvcfg/e2p-2g $F/mediatek/meteor2-eeprom-0001.bin || { log "Wi-Fi not started: calibration not copied"; exit 0; }
 # Two different boards had the same MT7915 template addresses. Only replace
@@ -39,7 +49,6 @@ if [ -n "$mac5" ] && [ -n "$mac2" ] && [ "$mac5" != "$mac2" ]; then
 		{ log "Wi-Fi not started: failed to update RAM EEPROM addresses"; exit 0; }
 fi
 printf %s $F > /sys/module/firmware_class/parameters/path
-K=/lib/modules/$(uname -r)
 wed=0
 rx=0
 if [ -f /etc/telstra-wed-rx-once ] && rm /etc/telstra-wed-rx-once; then

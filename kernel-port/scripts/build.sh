@@ -74,6 +74,9 @@ make ARCH=arm64 -j"$(nproc)" "${targets[@]}" > /k/make.log 2>&1 || { grep -nE "e
 O=/p/out${PROFILE:+/$PROFILE}
 mkdir -p "$O"
 if [[ ${PROFILE:-} == openwrt* ]]; then
+  if grep -qx CONFIG_CFG80211_HEADERS=y .config; then
+    bash /p/scripts/wifi/build.sh
+  fi
   bash /p/scripts/export-openwrt.sh "$O"
 else
   cp arch/arm64/boot/Image "$O/Image"

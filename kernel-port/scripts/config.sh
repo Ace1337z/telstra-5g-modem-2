@@ -7,7 +7,16 @@
 set -euo pipefail
 F=/k/fragment.config
 # a profile file may start with "#include <other profile>" lines: those come first, then the profile itself
-profile_files() { [ -n "${PROFILE:-}" ] || return 0; for i in $(sed -n 's/^#include //p' /p/config/$PROFILE.config); do echo /p/config/$i.config; done; echo /p/config/$PROFILE.config; }
+profile_files() {
+    [ -n "${PROFILE:-}" ] || return 0
+    for i in $(sed -n 's/^#include //p' /p/config/$PROFILE.config); do
+        echo /p/config/$i.config
+    done
+    echo /p/config/$PROFILE.config
+    if [ "$PROFILE" = openwrt ] && [ "${OPENWRT_WIFI:-0}" = 1 ]; then
+        echo /p/config/wifi-backports.config
+    fi
+}
 rtc_config() { if [ "${PROFILE:-}" = openwrt ] && [ "${MT6330_RTC:-0}" = 1 ]; then echo /p/config/mt6330-rtc.config; fi; }
 # merge the fragments: the last line for a symbol wins, in first-seen order; comments dropped
 awk 'function key(l){ if (l ~ /^CONFIG_[A-Za-z0-9_]+=/) { sub(/=.*/, "", l); return l }

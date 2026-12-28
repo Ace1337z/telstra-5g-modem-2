@@ -136,6 +136,23 @@ class Pair(unittest.TestCase):
                 (folder/'nft_flow_offload.ko').unlink()
             self.assertTrue(matches())  # built into both kernels
 
+            stack = ('compat.ko', 'cfg80211.ko', 'mac80211.ko')
+            for name in stack:
+                (new/name).write_text(name)
+            self.assertFalse(matches())
+            for name in stack:
+                (old/name).write_text(name)
+            self.assertTrue(matches())
+            for name in stack:
+                for folder in (old, new):
+                    with self.subTest(backport=name, folder=folder.name):
+                        (folder/name).unlink()
+                        self.assertFalse(matches())
+                        (folder/name).write_bytes(b'changed')
+                        self.assertFalse(matches())
+                        (folder/name).write_text(name)
+            self.assertTrue(matches())
+
 
 if __name__ == '__main__':
     unittest.main()

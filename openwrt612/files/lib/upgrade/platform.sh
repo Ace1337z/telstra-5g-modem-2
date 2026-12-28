@@ -53,6 +53,10 @@ tu_unpack() {
 tu_modules_match() {
 	local running="$1" candidate="$2" module cur new
 	set -- mt76.ko mt76-connac-lib.ko mt7915e.ko
+	# Keep backports and the hardware drivers together on rootfs-only upgrades.
+	if [ -e "$running/cfg80211.ko" ] || [ -e "$candidate/cfg80211.ko" ]; then
+		set -- "$@" compat.ko cfg80211.ko mac80211.ko
+	fi
 	# Older builds have flow offload built in. Reject a one-sided module.
 	if [ -e "$running/nft_flow_offload.ko" ] || [ -e "$candidate/nft_flow_offload.ko" ]; then
 		set -- "$@" nft_flow_offload.ko

@@ -209,3 +209,39 @@ No alarm, PMIC writes or kernel time synchronization are enabled.
 OpenWrt's sysfixtime can still load the clock at startup and attempt a
 write at shutdown. The driver cannot save time. Clock retention without
 external power has not been established.
+
+### Optional OpenWrt 25.12.7 wireless stack
+
+The default openwrt profile uses Linux 6.12's wireless stack. Set
+`OPENWRT_WIFI=1` to build compat, cfg80211, mac80211 and the three MT7915
+modules from the OpenWrt 25.12.7 backports and mt76 packages. This keeps
+the country configured in OpenWrt when the upstream AP advertises another
+country. The signed regulatory database is still required. WED keeps its
+existing default.
+
+Use a regular clone of openwrt/openwrt with the v25.12.7 tag available.
+The build reads the tagged files, ignoring local changes. Populate the
+clone's dl directory with `backports-6.18.67.tar.zst` and
+`mt76-2026.03.19~39c960c3.tar.zst` (the mac80211 and mt76 package download
+targets). Both hashes are checked. Rebuild the kernel container image for
+git and zstd. From the project root, with OWRT set to the absolute path
+of the clone, use a separate build volume.
+
+```sh
+docker build --platform linux/arm64 -t telstra-kp-wifi kernel-port
+docker run --rm --platform linux/arm64 -v "$PWD/kernel-port:/p" \
+    -v kport-612122-wifi:/k -v "${OWRT:?}:/owrt:ro" \
+    -e PROFILE=openwrt -e OPENWRT_WIFI=1 telstra-kp-wifi bash /p/scripts/build.sh
+```
+
+Set `OPENWRT_DL` to the in-container path of a separate read-only download
+cache if needed. The build applies the OpenWrt 6.12 header patch and
+the wireless package patch series, then adapts mt76 for the two EEPROMs,
+the 6.12 WED interface and the board's host reorder path. It records
+the applied package patches in `/k/linux/owrt-wifi/patches.list`.
+Only the MT7915 family is built.
+
+Rebuild and install the matching kernel and rootfs together when switching
+stacks. Existing rootfs-only upgrades require identical wireless modules.
+After boot, check `/proc/modules`, the telstra-wifi log, both radios in
+`iw dev` and the configured country in `iw reg get` after STA association.
