@@ -66,6 +66,13 @@ verified negotiation, IPv4 addressing and traffic in both directions.
 
 ## Optional storage on Meteor2
 
+The early storage check sets `/tmp/telstra/storage-ok` after locking the
+other onboard partitions and identifying the system slot. Once the nvcfg
+copy has been compared and its source unmounted, `nvcfg-ok` allows the
+board MAC defaults and Wi-Fi calibration to load. Failure to open a modem
+partition such as mcf1_a then leaves Wi-Fi and the optional user directory
+available. The modem still requires the complete `/tmp/telstra/OK` check.
+
 The image leaves the stock `user_data` partition locked. An optional
 [init script](../integrations/user-data/telstra-user) can expose its
 `openwrt-user` directory at `/mnt/user` for root. This is separate from
@@ -77,6 +84,7 @@ Ext4 can replay its journal and update metadata. The two systems share
 free space, so leave room for stock updates. Stock resets can erase these
 files. Do not combine this with fstab or other automounters for p50.
 
+Use the script matching your system build. Earlier builds lack the storage marker.
 For Linux 6.12, copy the script to `/etc/init.d/telstra-user` on the router.
 Run these commands as root to try it for this boot:
 

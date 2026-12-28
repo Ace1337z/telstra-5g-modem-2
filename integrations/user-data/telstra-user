@@ -8,7 +8,7 @@ target=/mnt/user
 
 valid() {
 	[ "$(cat /tmp/sysinfo/board_name)" = telstra,meteor2 ] &&
-	[ -f /tmp/telstra/OK ] && [ -b "$dev" ] &&
+	[ -b "$dev" ] &&
 	grep -qx 'PARTNAME=user_data' "$sys/uevent" &&
 	[ "$(cat "$sys/start")" = 2170944 ] && [ "$(cat "$sys/size")" = 28344192 ] &&
 	block info "$dev" | grep -q '^/dev/mmcblk0p50: .* TYPE="ext4"'
@@ -42,6 +42,8 @@ relock() {
 start() (
 	set -eu
 	lock_user || exit 1
+	[ -f /tmp/telstra/storage-ok ] && [ ! -e /etc/telstra-mode ] ||
+		{ logger -t telstra-user "Storage protection not confirmed or rescue mode active"; exit 1; }
 	valid || { logger -t telstra-user "Unexpected board, partition or filesystem"; exit 1; }
 	state mounted && exit 0
 	state free || exit 1

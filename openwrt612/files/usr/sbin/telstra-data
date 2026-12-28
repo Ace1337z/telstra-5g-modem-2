@@ -25,7 +25,11 @@ for d in /sys/class/block/*; do
 done
 log "$n storage devices locked, $u not locked; only $ROOT stays writable (and its disk $PARENT as a whole device)"
 [ $u = 0 ] && [ $n -gt 0 ] || bad "storage is not locked"
-case "$(partname "$ROOT")" in *_a) S=_a;; *_b) S=_b;; *) S=""; bad "unexpected system partition";; esac
+case "$(partname "$ROOT")" in rootfs_a) S=_a;; rootfs_b) S=_b;; *) S=""; bad "unexpected system partition";; esac
+# The optional user_data service still validates p50 before unlocking it.
+if [ "$ok" = 1 ]; then
+	touch "$T/storage-ok" || bad "could not record storage protection"
+fi
 find1() { # partition name -> the one locked device with that name
 	f=""; c=0; for e in /sys/class/block/*/uevent; do grep -qx "PARTNAME=$1" "$e" && { e=${e%/uevent}; e=${e##*/}; [ -b "$D/$e" ] && { c=$((c + 1)); f=$e; }; }; done
 	[ $c = 1 ] && echo "$f"
@@ -41,6 +45,11 @@ if [ $ok = 1 ]; then
 		mount -t ext4 -o ro,nodev,nosuid,noexec "$D/$b" $T/src || { bad "$p could not be opened read-only"; continue; }
 		cp -a $T/src "$t" && sig $T/src > $T/a && sig "$t" > $T/b && [ -s $T/a ] && cmp -s $T/a $T/b || bad "the copy of $p is different"
 		umount "$T/src" || { bad "$p could not be closed"; break; }
+		# nvcfg is first. Only publish after checking the RAM copy and
+		# unmounting its source. Later modem failures leave it usable.
+		if [ "$p" = nvcfg ] && [ "$ok" = 1 ]; then
+			touch "$T/nvcfg-ok" || bad "could not record verified nvcfg"
+		fi
 	done
 	for p in nvram:65536 para:1024 proinfo:6144; do
 		q=${p%%:*}; b=$(find1 "$q")

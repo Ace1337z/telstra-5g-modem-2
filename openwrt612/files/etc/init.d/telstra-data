@@ -2,7 +2,7 @@
 START=05
 start() { [ -e /etc/telstra-mode ] || /usr/sbin/telstra-data; }
 meteor2_board_macs() (
-    [ -f /tmp/telstra/OK ] && [ -s /etc/board.json ] || return 0
+    [ -f /tmp/telstra/nvcfg-ok ] && [ -s /etc/board.json ] || return 0
     CFG=$(mktemp /etc/.meteor2-board.XXXXXX) || return 1
     trap 'rm -f "$CFG"' EXIT
     cp /etc/board.json "$CFG" || return 1
