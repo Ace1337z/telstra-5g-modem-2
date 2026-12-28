@@ -70,11 +70,17 @@ class Defaults(unittest.TestCase):
         return subprocess.run(['sh', '-c', script], env=self.env, cwd=self.d, text=True, capture_output=True,
                               timeout=30, **kw)
 
-    def upgrade(self, db):
+    def upgrade(self, db, checked=True):
         import json
         (self.d/'uci.json').write_text(json.dumps(db))
+        marker = self.d/'nvcfg-ok'
+        if checked:
+            marker.touch()
+        elif marker.exists():
+            marker.unlink()
         for f in sorted(DEFAULTS.glob('9*')):
-            r = self.sh(f.read_text().replace('/mnt/vendor/nvcfg', str(self.d)))
+            src = f.read_text().replace('/mnt/vendor/nvcfg', str(self.d))
+            r = self.sh(src.replace('/tmp/telstra/nvcfg-ok', './nvcfg-ok'))
             self.assertEqual((r.returncode, r.stderr), (0, ''), f.name)
         return json.loads((self.d/'uci.json').read_text())
 
@@ -90,7 +96,7 @@ class Defaults(unittest.TestCase):
 
     def test_board_mac_defaults(self):
         src = (FILES/'etc/board.d/03_meteor2_mac').read_text()
-        src = src.replace('/tmp/telstra/OK', './verified').replace('/mnt/vendor/nvcfg/', './')
+        src = src.replace('/tmp/telstra/nvcfg-ok', './verified').replace('/mnt/vendor/nvcfg/', './')
         script = src.replace('. /lib/functions/uci-defaults.sh', """
 board_config_update() { :; }
 board_config_flush() { :; }
@@ -109,6 +115,11 @@ ucidef_set_network_device_mac() { echo "$1 $2"; }
             result = self.sh(script)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, '')
+
+    def test_no_mac_from_unchecked_copy(self):
+        db = self.upgrade(self.fresh(), checked=False)
+        devices = [s['o'] for s in db['network'] if s['type'] == 'device']
+        self.assertEqual(devices, [dict(name='br-lan', type='bridge')])
 
     def test_first_start(self):
         db = self.upgrade(self.fresh())
