@@ -39,7 +39,7 @@ class Staging(unittest.TestCase):
                 (runtime / name).touch(mode=0o755)
             (out / 'modules').mkdir(parents=True)
             (out / 'power').mkdir()
-            header = '# Linux/arm64 6.12.122 Kernel Configuration\n'
+            header = '# Linux/arm64 6.12.122 Kernel Configuration\nCONFIG_KEYBOARD_GPIO=y\n'
             (out / 'config').write_text(header + 'CONFIG_NFT_FLOW_OFFLOAD=m\n')
             notes = out / 'kernel.notes'
             notes.write_bytes(b'build A')
@@ -80,8 +80,38 @@ class Staging(unittest.TestCase):
             manifest('SHA256SUMS', ['kernel.notes', 'config'] + base_modules)
             plain = stage('plain', False, True)
             self.assertEqual(len(list(plain.rglob('*.ko'))), 4)
+            self.assertTrue((plain/'etc/rc.d/S97telstra-buttons').is_file())
+            self.assertTrue((plain/'usr/sbin/telstra-buttons').is_file())
+            self.assertTrue((plain/'etc/rc.button/lights').is_file())
+            self.assertFalse((plain/'etc/rc.button/lights_toggle').exists())
+            self.assertFalse((plain/'etc/modules.d/30-gpio-button-hotplug').exists())
             self.assertEqual((plain/'etc/modules.d/25-nft-offload').read_text().strip(), 'nft_flow_offload')
             self.assertFalse((plain/'opt/fg360-gnss').exists())
+
+            old_config = (out / 'config').read_text()
+            gpio = 'modules/gpio-button-hotplug.ko'
+            (out / gpio).write_bytes(sign(base, key, b'vermagic=6.12.122 gpio-button-hotplug'))
+            with_gpio = ['kernel.notes', 'config'] + base_modules + [gpio]
+            manifest('SHA256SUMS', with_gpio)
+            stage('both-drivers', False, False)
+            native = old_config.replace('CONFIG_KEYBOARD_GPIO=y', '# CONFIG_KEYBOARD_GPIO is not set')
+            (out / 'config').write_text(native + 'CONFIG_KEYBOARD_GPIO_POLLED=m\n')
+            manifest('SHA256SUMS', with_gpio)
+            stage('polled-conflict', False, False)
+            (out / 'config').write_text(native)
+            manifest('SHA256SUMS', with_gpio)
+            buttons = stage('native', False, True)
+            self.assertEqual((buttons/'etc/modules-boot.d/30-gpio-button-hotplug').read_text(), 'gpio-button-hotplug\n')
+            self.assertTrue((buttons/'etc/rc.button/lights_toggle').is_file())
+            for path in ('usr/sbin/telstra-buttons', 'etc/rc.d/S97telstra-buttons',
+                         'etc/init.d/telstra-buttons', 'etc/rc.button/lights'):
+                self.assertFalse(os.path.lexists(buttons/path))
+            manifest('SHA256SUMS', with_gpio[:-1])
+            stage('unlisted-buttons', False, False)
+            (out / gpio).unlink()
+            stage('no-buttons', False, False)
+            (out / 'config').write_text(old_config)
+            manifest('SHA256SUMS', with_gpio[:-1])
             stage('missing', True, False)
             manifest('GNSS-SHA256SUMS', ['kernel.notes'] + gps)
             full = stage('full', True, True)

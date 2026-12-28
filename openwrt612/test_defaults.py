@@ -88,6 +88,28 @@ class Defaults(unittest.TestCase):
     def named(self, db, name):
         return next(s for s in db['network'] if s['name'] == name)['o']
 
+    def test_board_mac_defaults(self):
+        src = (FILES/'etc/board.d/03_meteor2_mac').read_text()
+        src = src.replace('/tmp/telstra/OK', './verified').replace('/mnt/vendor/nvcfg/', './')
+        script = src.replace('. /lib/functions/uci-defaults.sh', """
+board_config_update() { :; }
+board_config_flush() { :; }
+ucidef_set_network_device_mac() { echo "$1 $2"; }
+""")
+        self.assertEqual(self.sh(script, check=True).stdout, '')
+        (self.d/'verified').touch()
+        expected = [f'eth0 {WAN}'] + [f'{port} {LAN}' for port in ['eth1', 'lan1', 'lan2', 'lan3', 'lan4']]
+        self.assertEqual(self.sh(script, check=True).stdout.splitlines(), expected)
+        self.tool('jsonfilter', f'#!/bin/sh\necho {WAN}\n')
+        db = self.upgrade(self.fresh())
+        devices = [s['o'] for s in db['network'] if s['type'] == 'device']
+        self.assertEqual([(x['name'], x['macaddr']) for x in devices], [('br-lan', LAN)])
+        for bad in [LAN, '00:00:00:00:00:00', '01:22:33:44:55:66', WAN + '!', '']:
+            (self.d/'wan_mac').write_text(bad)
+            result = self.sh(script)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, '')
+
     def test_first_start(self):
         db = self.upgrade(self.fresh())
         self.assertEqual(self.named(db, 'wan'), dict(proto='telstra', apn='internet', roaming='0', metric='10'))
