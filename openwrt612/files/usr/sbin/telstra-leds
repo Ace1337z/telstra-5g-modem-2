@@ -1,6 +1,6 @@
 #!/bin/sh
 # Status lights. status: green = running. internet: mobile internet connected. wifi: an access point runs (mac80211).
-# The LIGHT button turns them all off and on (/tmp/telstra/leds_off, telstra-buttons).
+# The LIGHT button turns them all off and on (/tmp/telstra/leds_off, rc.button).
 # signal: green = signal >= 72 % (stays green until it drops below 65 %), yellow (green + red) = below that, red = not connected or the modem could not be read twice
 #   in a row. Signal % = the stronger of the 4G and 5G cells, from RSRP: -125 dBm = 0 %, -75 dBm = 100 % (as on the Cellular page).
 # 5g: on when the modem reports 5G. Signal sampling runs every 45 seconds and on status changes.
