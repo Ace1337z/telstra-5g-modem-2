@@ -64,6 +64,18 @@ The package includes pppd and its PPPoE plugin. The test concentrator is
 not shipped. A local client/server session over a virtual Ethernet pair
 verified negotiation, IPv4 addressing and traffic in both directions.
 
+## MCF journal recovery on Meteor2
+
+Wi-Fi and the modem both wait for `telstra-data` to verify the vendor data.
+If an active-slot MCF partition needs ext4 journal recovery, even a read-only
+mount can fail because the underlying device is write-protected.
+
+At startup `telstra-data` replays the journal on a verified 8 MiB tmpfs
+copy, checks the filesystem and mounts that copy read-only. Clean partitions
+follow the usual direct read-only path. The original MCF stays locked, so
+recovery can repeat on each boot. If the check fails, both services stay off.
+Look for `telstra-data` in `dmesg` before restarting.
+
 ## Optional storage on Meteor2
 
 The image leaves the stock `user_data` partition locked. An optional
