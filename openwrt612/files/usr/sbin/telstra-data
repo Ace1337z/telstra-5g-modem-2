@@ -40,7 +40,7 @@ if [ $ok = 1 ]; then
 		# on a locked device this only works if the files need no repair
 		mount -t ext4 -o ro,nodev,nosuid,noexec "$D/$b" $T/src || { bad "$p could not be opened read-only"; continue; }
 		cp -a $T/src "$t" && sig $T/src > $T/a && sig "$t" > $T/b && [ -s $T/a ] && cmp -s $T/a $T/b || bad "the copy of $p is different"
-		umount $T/src || bad "$p could not be closed"
+		umount "$T/src" || { bad "$p could not be closed"; break; }
 	done
 	for p in nvram:65536 para:1024 proinfo:6144; do
 		q=${p%%:*}; b=$(find1 "$q")
