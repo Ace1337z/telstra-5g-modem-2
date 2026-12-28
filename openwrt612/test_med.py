@@ -241,6 +241,163 @@ int main(void)
 }
 """)
 
+    def test_modem_restart_rearms_rings(self):
+        delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
+        delta = delta.split('\n--- a/drivers/net/', 1)[0] + '\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'drivers/misc/mediatek/medmcu/transport.c'
+            path.parent.mkdir(parents=True)
+            path.write_text(additions('medmcu/transport.c') + '\n')
+            subprocess.run(['patch', '--batch', '--fuzz=0', '-p1'], cwd=tmp, input=delta,
+                           text=True, check=True, stdout=subprocess.PIPE)
+            src = path.read_text()
+        self.assertEqual(src.count('med_program_rings(ip);'), 2)  # first start and reload
+        code = src[src.index('#define MED_RX_BUFS'):].split('int med_stop(void)', 1)[0]
+        self.run_c(r"""
+#include <assert.h>
+#include <endian.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef uint32_t __le32; typedef u64 dma_addr_t;
+#define __iomem
+#define cpu_to_le32 htole32
+#define le32_to_cpu le32toh
+#define lower_32_bits(x) ((u32)(x))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof(*(a)))
+#define BIT(n) (1u << (n))
+#define wmb()
+#define pr_info(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define memset_io memset
+#define memcpy_toio memcpy
+""" + additions('med_layout.h') + r"""
+struct med_ipi {
+    void *sram, *core1, *loader; u32 info[MED_INFO_WORDS];
+    void *core, *ram, *fe; dma_addr_t *buffers; struct med_init msg; u64 base;
+};
+enum { OFF, BOOTING, READY, RUNNING, STOPPING, HALTED, FAILED };
+static int phase, ready, stuck, starts;
+static u8 fe[0x5000], core[0x100], core1[0x100], sram[0x20000];
+static u32 reg(u8 *b, u32 off) { u32 v; memcpy(&v, b + off, 4); return v; }
+static bool in_fe(void *p) { return (u8 *)p >= fe && (u8 *)p < fe + sizeof(fe); }
+static u32 readl(void *p)
+{
+    u32 v;
+    memcpy(&v, p, 4);
+    /* DMA goes idle once disabled, unless the test keeps it busy. */
+    return p == fe + 0x4204 && stuck ? v | 8 : v;
+}
+static void writel(u32 v, void *p)
+{
+    if (in_fe(p))
+        assert(reg(core, 4) == 1 && reg(core1, 4) == 1); /* both cores in reset */
+    /* The frame engine moves its own index back only on a reset request. */
+    if (p == fe + 0x4208) {
+        if (v & BIT(0)) memset(fe + 0x400c, 0, 4);
+        if (v & BIT(16)) memset(fe + 0x410c, 0, 4);
+    }
+    if (p == fe + 0x4608 && (v & BIT(16))) memset(fe + 0x450c, 0, 4);
+    if (p == core) starts++;
+    memcpy(p, &v, 4);
+}
+static u8 readb(void *p) { return *(u8 *)p; }
+static void writeb(u8 v, void *p) { *(u8 *)p = v; }
+#define readl_poll_timeout(addr, v, ok, ...) ((v) = readl(addr), (ok) ? 0 : -ETIMEDOUT)
+#define reinit_completion(p) (*(p) = 0)
+static int atomic_cmpxchg(int *p, int old, int new) { int v = *p; if (v == old) *p = new; return v; }
+static int med_wait_ready(void) { phase = READY; return 0; }
+""" + code + r"""
+int main(void)
+{
+    static u8 loader[64];
+    struct med_ipi ip = { .sram = sram, .core = core, .core1 = core1, .loader = loader,
+                          .fe = fe, .base = 0x6f000000 };
+    u32 busy = 0x1d49, off = med_sizes[MED_LOG], rx = off + med_sizes[MED_TX];
+    ip.ram = malloc(0x328700);
+    ip.buffers = calloc(4200, sizeof(dma_addr_t));
+    ip.info[1] = sizeof(loader);
+    assert(!med_build_init(ip.base, 0x328700, &ip.msg));
+    for (int i = 0; i < 4200; i++) ip.buffers[i] = 0x80000000u + 2048 * i;
+    for (int halted = 0; halted < 2; halted++) { /* with and without a halt report */
+        memset(ip.ram, 0xa5, 0x328700);
+        memset(core, 0, sizeof(core)); memset(core1, 0, sizeof(core1));
+        if (halted) core[0x70] = core1[0x70] = 2;
+        for (int r = 0x4008; r <= 0x400c; r += 4) memcpy(fe + r, &busy, 4);
+        memcpy(fe + 0x410c, &busy, 4); memcpy(fe + 0x450c, &busy, 4);
+        phase = HALTED; starts = 0;
+        assert(!med_reload(&ip) && phase == READY && starts == 1);
+        assert(!reg(fe, 0x4008) && !reg(fe, 0x400c) && !reg(fe, 0x410c) && !reg(fe, 0x450c));
+        assert(reg(fe, 0x4000) == ip.base + off && reg(fe, 0x4100) == ip.base + rx);
+        assert(reg(fe, 0x4204) == 0x10404825 && reg(fe, 0x4604) == 0x40002004);
+        for (int i = 0; i < 4200; i++) assert(reg(ip.ram, rx + 32 * i) == ip.buffers[i]);
+        for (int i = 0; i < 12150; i++) assert(reg(ip.ram, off + 32 * i + 4) == 0xc0000000);
+        /* DPMAIF owns these rings and the log is not a ring. */
+        assert(reg(ip.ram, 0) == 0xa5a5a5a5 && reg(ip.ram, 0x328700 - 4) == 0xa5a5a5a5);
+    }
+    stuck = 1; phase = HALTED; starts = 0;
+    assert(med_reload(&ip) == -EBUSY && !starts); /* never start MED on live rings */
+}
+""")
+
+    def test_ports_closed_keep_engines(self):
+        delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
+        claim, first = ['\n'.join(l[1:] for l in delta.split('/' + name + '\n@@', 1)[1].split('\n--- ', 1)[0]
+                                  .splitlines() if l.startswith('+')) for name in
+                        ('mtk_ppe_offload.c', 'mtk_eth_soc.c')]
+        self.run_c("""
+#include <stdbool.h>
+#include <assert.h>
+struct mtk_eth { bool med_owns_dma; int dma_refcnt; };
+#define refcount_read(p) (*(p))
+#define refcount_inc(p) (++*(p))
+#define refcount_set(p, v) (*(p) = (v))
+#define refcount_dec_and_test(p) (!--*(p))
+static int engines;
+static void claim(struct mtk_eth *eth)
+{
+    eth->med_owns_dma = true;
+""" + claim + """
+}
+static void port_open(struct mtk_eth *eth)
+{
+    if (refcount_read(&eth->dma_refcnt)) {
+        refcount_inc(&eth->dma_refcnt);
+        return;
+    }
+    engines++;
+""" + first + """
+}
+static void port_stop(struct mtk_eth *eth)
+{
+    if (refcount_dec_and_test(&eth->dma_refcnt))
+        engines--;
+}
+int main(void)
+{
+    for (int before = 0; before <= 2; before++) { /* ports open when MED claims */
+        struct mtk_eth eth = {0};
+        engines = 0;
+        for (int i = 0; i < before; i++) port_open(&eth);
+        claim(&eth);
+        for (int i = before; i < 2; i++) port_open(&eth);
+        for (int round = 0; round < 3; round++) {
+            port_stop(&eth); port_stop(&eth);
+            assert(engines == 1 && eth.dma_refcnt == 1);
+            port_open(&eth); port_open(&eth);
+            assert(engines == 1 && eth.dma_refcnt == 3);
+        }
+    }
+    struct mtk_eth plain = {0}; /* without MED the last port still stops them */
+    engines = 0;
+    port_open(&plain); port_open(&plain); port_stop(&plain); port_stop(&plain);
+    assert(!engines && !plain.dma_refcnt);
+}
+""")
+
     def test_fe_handoff(self):
         func = 'static int med_prepare_fe'
         code = func + additions('mtk_ppe_offload.c').split(func, 1)[1].split('\n}', 1)[0] + '\n}'

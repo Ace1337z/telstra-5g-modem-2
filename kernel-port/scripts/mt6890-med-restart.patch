@@ -1,0 +1,228 @@
+--- a/drivers/misc/mediatek/medmcu/transport.c
++++ b/drivers/misc/mediatek/medmcu/transport.c
+@@ -19,7 +19,8 @@
+ struct med_ipi {
+ 	void __iomem *sram, *core1, *loader;
+ 	u32 info[MED_INFO_WORDS];
+-	void __iomem *core, *ram, *box[3], *clr[3], *set;
++	void __iomem *core, *ram, *box[3], *clr[3], *set, *fe;
++	dma_addr_t *buffers;
+ 	struct med_init msg;
+ 	med_callback rx;
+ 	u32 *payload;
+@@ -184,15 +185,99 @@
+ 	return ip->loader ? 0 : -ENOMEM;
+ }
+ 
++#define MED_RX_BUFS	4200
++#define MED_TX_SLOTS	12150
++#define MED_MDMA_CFG	0x10404825
++#define MED_HNAT_CFG	0x40002004
++
++/* Rewrite every descriptor and restart the frame engine side at index 0.
++ * The caller guarantees that neither MED nor the frame engine uses the rings.
++ */
++static void med_program_rings(struct med_ipi *ip)
++{
++	u32 tx = le32_to_cpu(ip->msg.ring[0].base);
++	u32 rx = le32_to_cpu(ip->msg.ring[1].base);
++	u32 n = med_sizes[MED_HNAT] / 8;
++	void __iomem *fe = ip->fe, *slot;
++	int i;
++
++	for (i = 0; i < MED_RX_BUFS; i++) {
++		slot = ip->ram + (rx - ip->base) + 32 * i;
++		writel(lower_32_bits(ip->buffers[i]), slot);
++		writel(1536 << 8, slot + 4);
++	}
++	for (i = 0; i < MED_TX_SLOTS; i++) {
++		slot = ip->ram + (tx - ip->base) + 32 * i;
++		writel(BIT(31) | BIT(30), slot + 4);
++		writel(4 << 16, slot + 16);
++	}
++	wmb();
++	writel(le32_to_cpu(ip->msg.ring[2].base), fe + 0x4500);
++	writel(n, fe + 0x4504);
++	writel(BIT(16), fe + 0x4608);
++	writel(MED_HNAT_CFG, fe + 0x4604);
++	writel(n - 1, fe + 0x4508);
++	writel(BIT(31), fe + 0x4628);
++	writel(readl(fe + 0x124) | BIT(3) | BIT(28) | BIT(12) | (1380 << 17), fe + 0x124);
++	writel(rx, fe + 0x4100);
++	writel(MED_RX_BUFS, fe + 0x4104);
++	writel(MED_RX_BUFS - 1, fe + 0x4108);
++	writel(BIT(16), fe + 0x4208);
++	writel(BIT(16), fe + 0x4250);
++	writel(BIT(16), fe + 0x4228);
++	writel(tx, fe + 0x4000);
++	writel(MED_TX_SLOTS, fe + 0x4004);
++	writel(0, fe + 0x4008);
++	writel(BIT(0), fe + 0x4208);
++	writel(MED_MDMA_CFG, fe + 0x4204);
++}
++
++/* The reloaded firmware starts at descriptor 0 again, so the frame engine
++ * must not carry on from its old index.
++ * MED owns the rings, so only call this while both cores are in reset.
++ */
++static int med_rearm_rings(struct med_ipi *ip)
++{
++	static const u8 owned[] = { MED_TX, MED_RX, MED_RX_DUP, MED_HNAT, MED_HOST };
++	void __iomem *fe = ip->fe;
++	u32 val, off;
++	int i, j;
++
++	writel(MED_MDMA_CFG & ~(BIT(0) | BIT(2)), fe + 0x4204);
++	writel(MED_HNAT_CFG & ~BIT(2), fe + 0x4604);
++	if (readl_poll_timeout(fe + 0x4204, val, !(val & 0xf), 10, 10000) ||
++	    readl_poll_timeout(fe + 0x4604, val, !(val & 0xf), 10, 10000))
++		return -EBUSY;
++	/* As on the first start. DPMAIF resets its own PIT and DRB rings. */
++	for (i = 0; i < ARRAY_SIZE(owned); i++) {
++		for (off = 0, j = 0; j < owned[i]; j++)
++			off += med_sizes[j];
++		memset_io(ip->ram + off, 0, med_sizes[owned[i]]);
++	}
++	med_program_rings(ip);
++	return 0;
++}
++
+ static int med_reload(struct med_ipi *ip)
+ {
+ 	u32 val, i;
+ 
+-	if (readl_poll_timeout(ip->core + 0x70, val, val & BIT(1), 1000, 1000000) ||
+-	    readl_poll_timeout(ip->core1 + 0x70, val, val & BIT(1), 1000, 1000000))
+-		return -ETIMEDOUT;
++	/* MED has acknowledged the stop, but this firmware may never report
++	 * the halt. The stock driver logs the timeout and resets it anyway.
++	 */
++	if (readl_poll_timeout(ip->core + 0x70, val, val & BIT(1), 1000, 100000) ||
++	    readl_poll_timeout(ip->core1 + 0x70, val, val & BIT(1), 1000, 100000))
++		pr_info("med: no halt report (%#x %#x), resetting it anyway\n",
++			readl(ip->core + 0x70), readl(ip->core1 + 0x70));
+ 	writel(1, ip->core + 4);
+ 	writel(1, ip->core1 + 4);
++	/* Flush the posted writes: MED must be in reset before its rings change. */
++	readl(ip->core + 4);
++	readl(ip->core1 + 4);
++	if (med_rearm_rings(ip)) {
++		pr_err("med: frame engine DMA did not stop\n");
++		return -EBUSY;
++	}
+ 	writel(1, ip->core + 0x54);
+ 	writel(1, ip->core1 + 0x54);
+ 	memset_io(ip->sram, 0, 0x20000);
+@@ -220,14 +305,18 @@
+ 	err = med_send(&scp_ipidev, 9, &dummy, sizeof(dummy));
+ 	if (!err && !wait_for_completion_timeout(&stopped, msecs_to_jiffies(1000)))
+ 		err = -ETIMEDOUT;
++	if (err)
++		pr_err("med: stop request not confirmed (%d)\n", err);
+ 	if (atomic_cmpxchg(&phase, STOPPING, err ? FAILED : HALTED) != STOPPING)
+ 		err = -EIO;
+ 	if (!err)
+ 		err = med_reload(&scp_ipidev);
+-	if (err)
++	if (err) {
+ 		atomic_set(&phase, FAILED);
+-	else
++		pr_err("med: stop failed (%d), no cellular data until reboot\n", err);
++	} else {
+ 		blocking_notifier_call_chain(&notifiers, 2, NULL);
++	}
+ out:
+ 	mutex_unlock(&transition);
+ 	return err;
+@@ -237,59 +326,26 @@
+  * lifetime of the built-in controller. No releasing buffers on lost ACK. */
+ static int setup_dma(struct device *dev, struct med_ipi *ip, size_t size)
+ {
+-	u32 tx = le32_to_cpu(ip->msg.ring[0].base);
+-	u32 rx = le32_to_cpu(ip->msg.ring[1].base);
+-	u32 n = med_sizes[MED_HNAT] / 8;
+ 	void __iomem *fe;
+-	dma_addr_t *buffers;
+ 	int i;
+ 
+ 	if (dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32)))
+ 		return -ENODEV;
+-	buffers = devm_kcalloc(dev, 4200, sizeof(*buffers), GFP_KERNEL);
+-	if (!buffers)
++	ip->buffers = devm_kcalloc(dev, MED_RX_BUFS, sizeof(*ip->buffers), GFP_KERNEL);
++	if (!ip->buffers)
+ 		return -ENOMEM;
+-	for (i = 0; i < 4200; i++)
+-		if (!dmam_alloc_coherent(dev, 1536, &buffers[i], GFP_KERNEL))
++	for (i = 0; i < MED_RX_BUFS; i++)
++		if (!dmam_alloc_coherent(dev, 1536, &ip->buffers[i], GFP_KERNEL))
+ 			return -ENOMEM;
+ 	if (atomic_read(&phase) != OFF)
+ 		return -EIO;
+ 	fe = med_claim_fe(dev);
+ 	if (IS_ERR(fe))
+ 		return PTR_ERR(fe);
++	ip->fe = fe;
+ 	/* No fallible work after the lease. Keep buffers even on MED WDT. */
+ 	memset_io(ip->ram, 0, size);
+-	for (i = 0; i < 4200; i++) {
+-		void __iomem *slot = ip->ram + (rx - ip->base) + 32 * i;
+-
+-		writel(lower_32_bits(buffers[i]), slot);
+-		writel(1536 << 8, slot + 4);
+-	}
+-	devm_kfree(dev, buffers);
+-	for (i = 0; i < 12150; i++) {
+-		void __iomem *slot = ip->ram + (tx - ip->base) + 32 * i;
+-
+-		writel(BIT(31) | BIT(30), slot + 4);
+-		writel(4 << 16, slot + 16);
+-	}
+-	wmb();
+-	writel(le32_to_cpu(ip->msg.ring[2].base), fe + 0x4500);
+-	writel(n, fe + 0x4504);
+-	writel(0x40002004, fe + 0x4604);
+-	writel(n - 1, fe + 0x4508);
+-	writel(BIT(31), fe + 0x4628);
+-	writel(readl(fe + 0x124) | BIT(3) | BIT(28) | BIT(12) | (1380 << 17), fe + 0x124);
+-	writel(rx, fe + 0x4100);
+-	writel(4200, fe + 0x4104);
+-	writel(4199, fe + 0x4108);
+-	writel(BIT(16), fe + 0x4208);
+-	writel(BIT(16), fe + 0x4250);
+-	writel(BIT(16), fe + 0x4228);
+-	writel(tx, fe + 0x4000);
+-	writel(12150, fe + 0x4004);
+-	writel(0, fe + 0x4008);
+-	writel(BIT(0), fe + 0x4208);
+-	writel(0x10404825, fe + 0x4204);
++	med_program_rings(ip);
+ 	return 0;
+ }
+ static irqreturn_t wdt_irq(int irq, void *arg)
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -3595,7 +3595,10 @@
+ 		napi_enable(&eth->rx_napi);
+ 		mtk_tx_irq_enable(eth, MTK_TX_DONE_INT);
+ 		mtk_rx_irq_enable(eth, soc->rx.irq_done_mask);
+-		refcount_set(&eth->dma_refcnt, 1);
++		/* MED keeps sending through PPE1 with every port closed. Its own
++		 * reference stops mtk_stop() from taking the engines away.
++		 */
++		refcount_set(&eth->dma_refcnt, eth->med_owns_dma ? 2 : 1);
+ 	} else {
+ 		refcount_inc(&eth->dma_refcnt);
+ 	}
+--- a/drivers/net/ethernet/mediatek/mtk_ppe_offload.c
++++ b/drivers/net/ethernet/mediatek/mtk_ppe_offload.c
+@@ -897,6 +897,9 @@
+ 			return -EBUSY;
+ 	}
+ 	eth->med_owns_dma = true;
++	/* If no port is open yet, the first mtk_open() adds this reference. */
++	if (refcount_read(&eth->dma_refcnt))
++		refcount_inc(&eth->dma_refcnt);
+ 	return 0;
+ }
+ 
