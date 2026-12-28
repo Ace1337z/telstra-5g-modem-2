@@ -15,7 +15,7 @@ class UserData(unittest.TestCase):
         for directory in ('mnt', 'sys', 'tmp', 'tmp/sysinfo', 'tmp/telstra'):
             (self.root / directory).mkdir()
         for name, value in {
-            'tmp/sysinfo/board_name': 'telstra,meteor2', 'tmp/telstra/OK': '',
+            'tmp/sysinfo/board_name': 'telstra,meteor2', 'tmp/telstra/storage-ok': '',
             'sys/dev': '179:50', 'sys/uevent': 'PARTNAME=user_data',
             'sys/start': '2170944', 'sys/size': '28344192', 'ro': '1',
             'mountinfo': '', 'events': '', 'fs': 'ext4'
@@ -24,7 +24,7 @@ class UserData(unittest.TestCase):
         script = SERVICE.read_text()
         for old, new in [
             ('/sys/class/block/mmcblk0p50', './sys'), ('/proc/self/mountinfo', 'mountinfo'),
-            ('/var/lock/', './'), ('/tmp/', './tmp/'), ('/mnt', './mnt'),
+            ('/etc/telstra-mode', './rescue'), ('/var/lock/', './'), ('/tmp/', './tmp/'), ('/mnt', './mnt'),
             ('[ -b "$dev" ]', 'true')
         ]:
             script = script.replace(old, new)
@@ -80,6 +80,14 @@ umount() {
         (self.root / 'busy').unlink()
         self.service('stop')
         self.assertEqual((self.root / 'ro').read_text().strip(), '1')
+
+    def test_requires_storage_protection_and_normal_boot(self):
+        (self.root / 'rescue').touch()
+        self.service('start', False)
+        (self.root / 'rescue').unlink()
+        (self.root / 'tmp/telstra/storage-ok').unlink()
+        self.service('start', False)
+        self.assertFalse((self.root / 'events').read_text().strip())
 
     def test_failure_relocks(self):
         for flag in ('failmount', 'failbind', 'symlink'):

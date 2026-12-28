@@ -1,5 +1,10 @@
 # The bridge needs an explicit MAC. Keep existing UCI settings and clean up duplicate legacy WAN entries.
-m() { tr -d '\000\r\n' < "/mnt/vendor/nvcfg/$1" 2>/dev/null | tr A-F a-f; }
+[ -f /tmp/telstra/nvcfg-ok ] || exit 0
+m() {
+	local file="/mnt/vendor/nvcfg/$1"
+	[ -f "$file" ] && [ ! -L "$file" ] || return 1
+	tr -d '\000\r\n' < "$file" 2>/dev/null | tr A-F a-f
+}
 ok() { [ "$1" != 00:00:00:00:00:00 ] && echo "$1" | grep -qE '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'; }
 l=$(m lan_mac); w=$(m wan_mac)
 ok "$l" && ok "$w" && [ "$l" != "$w" ] || exit 0

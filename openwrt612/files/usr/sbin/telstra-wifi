@@ -5,7 +5,13 @@
 # (/tmp/telstra-fw, searched before /lib/firmware). Without checked copies the radios stay off.
 # Wi-Fi settings are OpenWrt's own (/etc/config/wireless, LuCI: Network > Wireless).
 log() { logger -t telstra-wifi "$*"; }
-[ -e /tmp/telstra/OK ] && [ -s /mnt/vendor/nvcfg/e2p-5g ] && [ -s /mnt/vendor/nvcfg/e2p-2g ] || { log "Wi-Fi not started: no checked calibration copies"; exit 0; }
+calibration() {
+	# mt76 needs MT7915_EEPROM_SIZE bytes and a little-endian chip ID.
+	[ -f "$1" ] && [ ! -L "$1" ] && [ "$(wc -c < "$1")" -ge 3584 ] &&
+		[ "$(hexdump -n 2 -e '2/1 "%02x"' "$1")" = 1579 ]
+}
+[ -f /tmp/telstra/nvcfg-ok ] && calibration /mnt/vendor/nvcfg/e2p-5g &&
+	calibration /mnt/vendor/nvcfg/e2p-2g || { log "Wi-Fi not started: no checked calibration copies"; exit 0; }
 # the kernel tried to load regulatory.db while it was still switching to the real root (no file yet) and does not retry
 # by itself: without this the country rules never load and 5 GHz stays off
 K=/lib/modules/$(uname -r)
@@ -26,6 +32,7 @@ cp /mnt/vendor/nvcfg/e2p-5g $F/mediatek/meteor2-eeprom-0000.bin && cp /mnt/vendo
 # also double as WAN/LAN, so set the local bit to keep the BSSIDs distinct.
 wifi_mac() {
 	local mac
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
 	mac=$(cat "$1" 2>/dev/null | tr A-F a-f)
 	[ "${#mac}" = 17 ] && echo "$mac" | grep -Eq '^[0-9a-f][048c](:[0-9a-f]{2}){5}$' &&
 		[ "$mac" != 00:00:00:00:00:00 ] && echo "$mac"
