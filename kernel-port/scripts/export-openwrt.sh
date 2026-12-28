@@ -31,7 +31,17 @@ fdtput -d "$stage/$safe" /soc/mmc@11230000 mmc-hs200-1_8v mmc-hs400-1_8v hs400-d
 "$objcopy" -j .notes -O binary vmlinux "$stage/kernel.notes"
 test -s "$stage/kernel.notes"
 grep -qx 'CONFIG_NFT_FLOW_OFFLOAD=m' .config
-for mod in "$mt/mt76" "$mt/mt76-connac-lib" "$mt/mt7915/mt7915e" net/netfilter/nft_flow_offload; do
+modules=("$mt/mt76" "$mt/mt76-connac-lib" "$mt/mt7915/mt7915e" net/netfilter/nft_flow_offload)
+if ! grep -qx CONFIG_KEYBOARD_GPIO=y .config; then
+    if grep -Eq '^CONFIG_KEYBOARD_GPIO(_POLLED)?=[ym]$' .config; then
+        echo "Conflicting GPIO key drivers" >&2
+        exit 1
+    fi
+    # Both the main and optional GNSS builds export here, after modpost.
+    make ARCH=arm64 M="$PWD/gpio-button-hotplug" modules
+    modules+=(gpio-button-hotplug/gpio-button-hotplug)
+fi
+for mod in "${modules[@]}"; do
     file="$stage/modules/${mod##*/}.ko"
     "$strip" --strip-debug -o "$file" "$mod.ko"
     scripts/sign-file sha256 certs/signing_key.pem certs/signing_key.x509 "$file"
