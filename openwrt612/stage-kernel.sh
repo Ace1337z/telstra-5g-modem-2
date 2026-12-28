@@ -23,6 +23,27 @@ elif ! grep -qx CONFIG_NFT_FLOW_OFFLOAD=y "$ko/config"; then
     echo "Missing CONFIG_NFT_FLOW_OFFLOAD" >&2
     exit 1
 fi
+# The kernel and rootfs must agree on who owns gpio-keys. Retain the
+# input reader only for previously published kernels with gpio_keys built in.
+mkdir -p "$root/etc/rc.button"
+install -m 755 "$here/files/etc/rc.button/lights_toggle" "$root/etc/rc.button/lights_toggle"
+if grep -qx CONFIG_KEYBOARD_GPIO=y "$ko/config"; then
+    test ! -e "$ko/modules/gpio-button-hotplug.ko"
+    mkdir -p "$root/usr/sbin" "$root/etc/init.d" "$root/etc/rc.d"
+    install -m 755 "$here/legacy-buttons/telstra-buttons" "$root/usr/sbin/telstra-buttons"
+    install -m 755 "$here/legacy-buttons/init" "$root/etc/init.d/telstra-buttons"
+    ln -s ../init.d/telstra-buttons "$root/etc/rc.d/S97telstra-buttons"
+    mv "$root/etc/rc.button/lights_toggle" "$root/etc/rc.button/lights"
+else
+    if grep -Eq '^CONFIG_KEYBOARD_GPIO(_POLLED)?=[ym]$' "$ko/config"; then
+        echo "Conflicting GPIO key drivers" >&2
+        exit 1
+    fi
+    modules+=(gpio-button-hotplug)
+    mkdir -p "$root/etc/modules.d" "$root/etc/modules-boot.d"
+    echo gpio-button-hotplug > "$root/etc/modules.d/30-gpio-button-hotplug"
+    ln -s ../modules.d/30-gpio-button-hotplug "$root/etc/modules-boot.d/"
+fi
 checks=()
 for name in "${modules[@]}"; do
     install -m 644 "$ko/modules/$name.ko" "$dest/$name.ko"

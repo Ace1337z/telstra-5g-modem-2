@@ -59,7 +59,7 @@ int main(void) {
 
     def test_backports_init(self):
         wifi = (HERE / 'files/usr/sbin/telstra-wifi').read_text()
-        body = wifi[wifi.index('if [ -e "$K/cfg80211.ko"'):wifi.index('first=""')]
+        body = wifi[wifi.index('if [ -e "$K/cfg80211.ko"'):wifi.index('F=/tmp/telstra-fw')]
         with tempfile.TemporaryDirectory() as work:
             shell = """
 K=$1
