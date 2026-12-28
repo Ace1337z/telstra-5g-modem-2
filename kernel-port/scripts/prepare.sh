@@ -13,17 +13,17 @@ python3 /p/scripts/apply.py
 if [ "${PROFILE:-}" = openwrt ]; then
     (cd /k/linux && bash /p/scripts/prepare-buttons.sh /k/buttons-25.12.7)
     python3 /p/scripts/meteor2_kaslr.py
+    if [ "${OPENWRT_WIFI:-0}" = 1 ]; then
+        source /p/scripts/wifi/openwrt.sh
+        owrt_git show "$rev:target/linux/generic/pending-6.12/731-net-permit-ieee80211_ptr-even-with-no-CFG82111-suppo.patch" |
+            patch --batch --fuzz=0 -p1 -d /k/linux
+    fi
     (cd /k/linux && sha256sum -c /p/scripts/mt6890-ppe.inputs &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-ppe.patch &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-wed.patch &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-wo.patch &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-wo-restart.patch &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt76-rx-amsdu.patch)
-    if [ "${OPENWRT_WIFI:-0}" = 1 ]; then
-        source /p/scripts/wifi/openwrt.sh
-        owrt_git show "$rev:target/linux/generic/pending-6.12/731-net-permit-ieee80211_ptr-even-with-no-CFG82111-suppo.patch" |
-            patch --batch --fuzz=0 -p1 -d /k/linux
-    fi
     echo '#include "mt6890-meteor2-usb.dtsi"' >> /k/linux/arch/arm64/boot/dts/mediatek/mt6890-meteor2.dts
 fi
 cd /k/linux
