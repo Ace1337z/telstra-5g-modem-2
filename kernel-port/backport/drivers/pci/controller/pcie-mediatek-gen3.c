@@ -186,12 +186,19 @@ struct mtk_msi_set {
  * @phy: PHY controller block
  * @clks: PCIe clocks
  * @num_clks: PCIe clocks count for this port
+ * @port_num: host port index
+ * @busnr: first bus number
+ * @max_link_speed: maximum PCIe link generation
+ * @link_speed: negotiated speed
  * @is_suspended: device suspend state
+ * @sw_ver: chip revision
+ * @saved_irq_state: interrupt enable register saved across suspend
+ * @irq_lock: serializes shared interrupt mask updates
  * @irq: PCIe controller interrupt number
  * @intx_domain: legacy INTx IRQ domain
  * @msi_domain: MSI IRQ domain
- * @msi_top_domain: MSI IRQ top domain
- * @msi_info: MSI sets information
+ * @msi_bottom_domain: MSI controller domain
+ * @msi_sets: MSI sets information
  * @lock: lock protecting IRQ bit map
  * @msi_irq_in_use: bit map for assigned MSI IRQ
  */
@@ -430,6 +437,8 @@ static void mtk_pcie_enable_msi(struct mtk_pcie_port *port)
 	writel(val, port->base + PCIE_MSI_SET_ENABLE_REG);
 
 	val = readl(port->base + PCIE_INT_ENABLE_REG);
+	/* Mask inherited INTx enables until the child IRQs are requested. */
+	val &= ~PCIE_INTX_MASK;
 	val |= PCIE_MSI_ENABLE;
 	writel(val, port->base + PCIE_INT_ENABLE_REG);
 }
@@ -516,21 +525,7 @@ static int mtk_pcie_startup_port(struct mtk_pcie_port *port)
 	return err;
 }
 
-static int mtk_pcie_set_affinity(struct irq_data *data,
-				 const struct cpumask *mask, bool force)
-{
-	struct mtk_pcie_port *port = irq_data_get_irq_chip_data(data);
-	int ret;
-
-	ret = irq_set_affinity_hint(port->irq, mask);
-	if (ret)
-		return ret;
-
-	irq_data_update_effective_affinity(data, mask);
-
-	return 0;
-}
-
+/* MSI sets and INTx share a single parent interrupt per host. */
 static void mtk_pcie_msi_irq_mask(struct irq_data *data)
 {
 	pci_msi_mask_irq(data);
@@ -552,7 +547,8 @@ static struct irq_chip mtk_msi_irq_chip = {
 
 static struct msi_domain_info mtk_msi_domain_info = {
 	.flags	= (MSI_FLAG_USE_DEF_DOM_OPS | MSI_FLAG_USE_DEF_CHIP_OPS |
-		   MSI_FLAG_PCI_MSIX | MSI_FLAG_MULTI_PCI_MSI),
+		   MSI_FLAG_NO_AFFINITY | MSI_FLAG_PCI_MSIX |
+		   MSI_FLAG_MULTI_PCI_MSI),
 	.chip	= &mtk_msi_irq_chip,
 };
 
@@ -618,7 +614,6 @@ static struct irq_chip mtk_msi_bottom_irq_chip = {
 	.irq_mask		= mtk_msi_bottom_irq_mask,
 	.irq_unmask		= mtk_msi_bottom_irq_unmask,
 	.irq_compose_msi_msg	= mtk_compose_msi_msg,
-	.irq_set_affinity	= mtk_pcie_set_affinity,
 	.name			= "MSI",
 };
 
@@ -675,21 +670,27 @@ static const struct irq_domain_ops mtk_msi_bottom_domain_ops = {
 static void mtk_intx_mask(struct irq_data *data)
 {
 	struct mtk_pcie_port *port = irq_data_get_irq_chip_data(data);
+	unsigned long flags;
 	u32 val;
 
+	raw_spin_lock_irqsave(&port->irq_lock, flags);
 	val = readl(port->base + PCIE_INT_ENABLE_REG);
-	val &= ~(1 << (data->hwirq + PCIE_INTX_SHIFT));
+	val &= ~BIT(data->hwirq + PCIE_INTX_SHIFT);
 	writel(val, port->base + PCIE_INT_ENABLE_REG);
+	raw_spin_unlock_irqrestore(&port->irq_lock, flags);
 }
 
 static void mtk_intx_unmask(struct irq_data *data)
 {
 	struct mtk_pcie_port *port = irq_data_get_irq_chip_data(data);
+	unsigned long flags;
 	u32 val;
 
+	raw_spin_lock_irqsave(&port->irq_lock, flags);
 	val = readl(port->base + PCIE_INT_ENABLE_REG);
-	val |= 1 << (data->hwirq + PCIE_INTX_SHIFT);
+	val |= BIT(data->hwirq + PCIE_INTX_SHIFT);
 	writel(val, port->base + PCIE_INT_ENABLE_REG);
+	raw_spin_unlock_irqrestore(&port->irq_lock, flags);
 }
 
 static void mtk_intx_eoi(struct irq_data *data)
@@ -710,7 +711,6 @@ static struct irq_chip mtk_intx_irq_chip = {
 	.irq_mask		= mtk_intx_mask,
 	.irq_unmask		= mtk_intx_unmask,
 	.irq_eoi		= mtk_intx_eoi,
-	.irq_set_affinity	= mtk_pcie_set_affinity,
 	.name			= "PCIe",
 };
 
@@ -747,6 +747,7 @@ static int mtk_pcie_init_irq_domains(struct mtk_pcie_port *port,
 
 	port->intx_domain = irq_domain_add_linear(intc_node, PCI_NUM_INTX,
 						  &intx_domain_ops, port);
+	of_node_put(intc_node);
 	if (!port->intx_domain) {
 		dev_notice(dev, "failed to get INTx IRQ domain\n");
 		return -ENODEV;
@@ -827,7 +828,6 @@ static void mtk_pcie_irq_handler(struct irq_desc *desc)
 	struct mtk_pcie_port *port = irq_desc_get_handler_data(desc);
 	struct irq_chip *irqchip = irq_desc_get_chip(desc);
 	unsigned long status;
-	unsigned int virq;
 	irq_hw_number_t irq_bit = PCIE_INTX_SHIFT;
 
 	chained_irq_enter(irqchip, desc);
@@ -835,9 +835,8 @@ static void mtk_pcie_irq_handler(struct irq_desc *desc)
 	status = readl(port->base + PCIE_INT_STATUS_REG);
 	for_each_set_bit_from(irq_bit, &status, PCI_NUM_INTX +
 			      PCIE_INTX_SHIFT) {
-		virq = irq_find_mapping(port->intx_domain,
-					irq_bit - PCIE_INTX_SHIFT);
-		generic_handle_irq(virq);
+		generic_handle_domain_irq(port->intx_domain,
+					  irq_bit - PCIE_INTX_SHIFT);
 	}
 
 	irq_bit = PCIE_MSI_SHIFT;
@@ -858,15 +857,15 @@ static int mtk_pcie_setup_irq(struct mtk_pcie_port *port,
 	struct platform_device *pdev = to_platform_device(dev);
 	int err;
 
+	port->irq = platform_get_irq(pdev, 0);
+	if (port->irq < 0)
+		return port->irq;
+
 	err = mtk_pcie_init_irq_domains(port, node);
 	if (err) {
 		dev_err(dev, "failed to init PCIe IRQ domain\n");
 		return err;
 	}
-
-	port->irq = platform_get_irq(pdev, 0);
-	if (port->irq < 0)
-		return port->irq;
 
 	irq_set_chained_handler_and_data(port->irq, mtk_pcie_irq_handler, port);
 
@@ -1125,6 +1124,7 @@ static int mtk_pcie_probe(struct platform_device *pdev)
 	return 0;
 
 power_down:
+	mtk_pcie_irq_teardown(port);
 	mtk_pcie_power_down(port);
 release_resource:
 	pci_free_resource_list(&host->windows);
