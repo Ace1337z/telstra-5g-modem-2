@@ -1,14 +1,27 @@
-"""Replay ARM64 input events with the real decoder and mock rc.button actions."""
+"""Test the OpenWrt LIGHT action and the reader used by older kernels."""
 import struct
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).parent / "files/usr/sbin/telstra-buttons"
+SCRIPT = Path(__file__).parent / "legacy-buttons/telstra-buttons"
 
 
 def ev(us, value, code=408, kind=1):
     return struct.pack("<qqHHi", *divmod(us, 1000000), kind, code, value)
+
+
+class NativeButtons(unittest.TestCase):
+    def test_light_changes_on_release_only(self):
+        source = (Path(__file__).parent / 'files/etc/rc.button/lights_toggle').read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            action = source.replace('/tmp/telstra', tmp)
+            for event, off in [('pressed', False), ('released', True),
+                               ('pressed', True), ('released', False)]:
+                subprocess.run(['sh', '-c', action], check=True,
+                               env={'BUTTON': 'lights_toggle', 'ACTION': event})
+                self.assertEqual((Path(tmp) / 'leds_off').exists(), off)
 
 
 class Buttons(unittest.TestCase):

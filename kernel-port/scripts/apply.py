@@ -190,9 +190,10 @@ if "sgmii_phy_regmap" not in txt:
     a = "\tstruct phylink_pcs\t\t*sgmii_pcs[MTK_MAX_DEVS];"
     if a not in txt: sys.exit(f"{ETHH}: sgmii_pcs anchor not found")
     txt = txt.replace(a, a + """
-\tstruct regmap\t\t\t*sgmii_phy_regmap[MTK_MAX_DEVS];""")
+\tstruct regmap\t\t\t*sgmii_phy_regmap[MTK_MAX_DEVS];
+\tphy_interface_t\t\t\tsgmii_phy_mode[MTK_MAX_DEVS];""")
     i = txt.rfind("#endif")
-    txt = txt[:i] + ("void mtk_sgmii_phy_mt6890_config(struct mtk_eth *eth, int id,\n"
+    txt = txt[:i] + ("int mtk_sgmii_phy_mt6890_config(struct mtk_eth *eth, int id,\n"
                      "\t\t\t\t phy_interface_t interface);\n"
                      "void mtk_hw_init_mt6890(struct mtk_eth *eth);\n\n") + txt[i:]
     write(ETHH, txt)
@@ -212,9 +213,9 @@ if "mediatek,sgmiisys_phy" not in txt:
 \t\tnp = of_parse_phandle(eth->dev->of_node, "mediatek,sgmiisys_phy", i);
 \t\tif (np) {
 \t\t\teth->sgmii_phy_regmap[i] = syscon_node_to_regmap(np);
-\t\t\tif (IS_ERR(eth->sgmii_phy_regmap[i]))
-\t\t\t\teth->sgmii_phy_regmap[i] = NULL;
 \t\t\tof_node_put(np);
+\t\t\tif (IS_ERR(eth->sgmii_phy_regmap[i]))
+\t\t\t\treturn PTR_ERR(eth->sgmii_phy_regmap[i]);
 \t\t}
 \t}""")
     # analog init: in mtk_mac_finish(), i.e. after the PCS is configured and
@@ -228,8 +229,12 @@ if "mediatek,sgmiisys_phy" not in txt:
     txt = txt.replace(a, """\t/* MT6890: SerDes analog init, then connect the GMAC (vendor order);
 \t * no-op without mediatek,sgmiisys_phy in DT */
 \tif (interface == PHY_INTERFACE_MODE_SGMII ||
-\t    phy_interface_mode_is_8023z(interface))
-\t\tmtk_sgmii_phy_mt6890_config(eth, mac->id, interface);
+\t    phy_interface_mode_is_8023z(interface)) {
+\t\tint ret = mtk_sgmii_phy_mt6890_config(eth, mac->id, interface);
+
+\t\tif (ret)
+\t\t\treturn ret;
+\t}
 
 """ + a)
     # first reset: PPE only, as the vendor kernel (its FE reset is commented out): LK powers NETSYS and sets up the MED
@@ -702,6 +707,31 @@ if "Meteor2: continue" not in t:
                f'\t\t\tdev_err(dev, {msg});\n\t\t\treturn NULL;\n\t\t}}\n'
                f'\t\tdev_warn(dev, {msg}); /* Meteor2: continue */\n')
         if t.count(old) != 1: sys.exit(f"{LX}: id check anchor not found")
+        t = t.replace(old, new)
+    write(LX, t)
+
+# 13a. On MT6890 the companion PHY retains its mode across an administrative
+# stop. Match its lifetime in LynxI so a reopen doesn't reset half the path.
+if "mpcs->keep_mode" not in t:
+    for old, new in (
+        (" * @flags:                 Flags indicating hardware properties\n",
+         " * @flags:                 Flags indicating hardware properties\n"
+         " * @keep_mode:             Companion analog PHY stays configured on stop\n"),
+        ("\tu32\t\t\tflags;\n};", "\tu32\t\t\tflags;\n\tbool\t\t\tkeep_mode;\n};"),
+        ("\tmpcs->interface = PHY_INTERFACE_MODE_NA;\n}",
+         "\t/* MT6890 keeps the analog PHY live across phylink_stop(). Resetting\n"
+         "\t * only the digital PCS on a same-mode restart stalls shared QDMA TX.\n"
+         "\t * A real interface change still takes the full configuration path.\n"
+         "\t */\n"
+         "\tif (!mpcs->keep_mode)\n"
+         "\t\tmpcs->interface = PHY_INTERFACE_MODE_NA;\n}"),
+        ("\tmpcs->flags = flags;\n",
+         "\tmpcs->flags = flags;\n"
+         '\tmpcs->keep_mode = of_device_is_compatible(dev->of_node, "mediatek,mt6890-eth") &&\n'
+         '\t\t\t  of_property_present(dev->of_node, "mediatek,sgmiisys_phy");\n'),
+    ):
+        if t.count(old) != 1:
+            sys.exit(f"{LX}: unexpected PCS mode anchor {old!r}")
         t = t.replace(old, new)
     write(LX, t)
 
@@ -1279,51 +1309,6 @@ append_line("drivers/nvmem/Makefile", "obj-$(CONFIG_NVMEM) += m2-mtk-devinfo.o",
 append_line("drivers/char/hw_random/Makefile", "obj-$(CONFIG_HW_RANDOM) += m2-mt67xx-rng.o", "m2-mt67xx-rng.o")
 
 # ---------------------------------------------------------------------------
-# 30. MT6890: the DSA conduit (eth1, the fixed 2.5G link to the MT7531) is never taken down again once it is up. A
-#     second phylink stop/start on it (OpenWrt's preinit/netifd, a MAC change) left the transmit path to the switch
-#     dead (QDMA queue 5 never completed; test system and OpenWrt, 2026-12-04). ndo_stop only stops its queues,
-#     ndo_open starts them again; the link, the SerDes and the DMA reference stay as they are.
-# ---------------------------------------------------------------------------
-EH = "drivers/net/ethernet/mediatek/mtk_eth_soc.h"
-t = read(EH)
-if "m2_kept" not in t:
-    a = "struct mtk_mac {\n"
-    if t.count(a) != 1: sys.exit(f"{EH}: struct mtk_mac anchor (30) not found")
-    t = t.replace(a, a + "\tbool\t\t\t\tm2_kept;\t/* apply.py 30: MT6890 conduit stays up */\n")
-    write(EH, t)
-t = read(ETH)
-if "apply.py 30" not in t:
-    a = ("static int mtk_open(struct net_device *dev)\n{\n"
-         "	struct mtk_mac *mac = netdev_priv(dev);\n"
-         "	struct mtk_eth *eth = mac->hw;\n")
-    if t.count(a) != 1: sys.exit(f"{ETH}: mtk_open anchor (30) not found")
-    t = t.replace(a, a)
-    b = "	ppe_num = eth->soc->ppe_num;\n\n	err = phylink_of_phy_connect(mac->phylink, mac->of_node, 0);\n"
-    if t.count(b) != 1: sys.exit(f"{ETH}: mtk_open connect anchor (30) not found")
-    t = t.replace(b, "	ppe_num = eth->soc->ppe_num;\n\n"
-         "	/* apply.py 30: MT6890 DSA conduit already up: only its queues were stopped */\n"
-         "	if (mac->m2_kept) {\n"
-         "		netif_tx_start_all_queues(dev);\n"
-         "		return 0;\n"
-         "	}\n\n"
-         "	err = phylink_of_phy_connect(mac->phylink, mac->of_node, 0);\n")
-    c = ("	if (mtk_uses_dsa(dev) && !eth->prog) {\n"
-         "		for (i = 0; i < ARRAY_SIZE(eth->dsa_meta); i++) {\n")
-    if t.count(c) != 1: sys.exit(f"{ETH}: mtk_open dsa anchor (30) not found")
-    t = t.replace(c, "	if (mtk_uses_dsa(dev) && eth->soc->qdma_v2 && eth->soc->version == 1)\n"
-         "		mac->m2_kept = true;	/* apply.py 30 */\n\n" + c)
-    d = ("static int mtk_stop(struct net_device *dev)\n{\n"
-         "	struct mtk_mac *mac = netdev_priv(dev);\n"
-         "	struct mtk_eth *eth = mac->hw;\n"
-         "	int i;\n\n")
-    if t.count(d) != 1: sys.exit(f"{ETH}: mtk_stop anchor (30) not found")
-    t = t.replace(d, d + "	/* apply.py 30: MT6890 DSA conduit: stop the queues only, keep the link to the switch */\n"
-         "	if (mac->m2_kept) {\n"
-         "		netif_tx_disable(dev);\n"
-         "		return 0;\n"
-         "	}\n\n")
-    write(ETH, t)
-
 # 31. ccmni TCP receive stalls (issue #2): with ENABLE_WQ_GRO and no MODEM_CAP_NAPI (DPMAIF on MT6890) the vendor
 #     driver feeds TCP to napi_gro_receive()/napi_gro_flush() from its own RX path, never from a NAPI poll. On 4.19
 #     that delivered packets at once; since 5.4 GRO queues finished skbs on napi->rx_list (gro_normal_one), which only
