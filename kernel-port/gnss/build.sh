@@ -12,6 +12,7 @@ mkdir -p "$OUTPUT"
 patch -p1 < "$W/kernel.patch"
 patch -d "$A" -p1 < "$W/connectivity.patch"
 patch -d "$A" -p1 < "$W/ready.patch"
+patch --batch --forward --fuzz=0 -p1 -d "$A" < "$W/supply.patch"
 if [ "${TRACE:-0}" = 1 ]; then patch -d "$A" -p1 < "$W/trace.patch"; fi
 cp -r "$W/overlay/." .
 test -s .config
