@@ -31,16 +31,62 @@ find1() { # partition name -> the one locked device with that name
 	[ $c = 1 ] && echo "$f"
 }
 sig() { (cd "$1" && find . -xdev -exec ls -ldn {} + | awk '{s=$5; if ($1 ~ /^d/) s="-"; print $1,$3,$4,s,$9,$10,$11}' | sort && find . -xdev -type f -exec sha256sum {} + | sort -k 2); }
+
+# Only an active MCF with an internal ext4 journal may be replayed. Never
+# give e2fsck a block device. BusyBox mount auto-clears the temporary loop.
+mcf_mount() (
+	src=$1; dst=$2; name=$3
+	case "$name" in mcf1_a|mcf2_a|mcf1_b|mcf2_b) ;; *) exit 1;; esac
+	[ -b "$src" ] && [ "$(blockdev --getro "$src")" = 1 ] || exit 1
+	# ext4 superblock at 1024, little-endian s_feature_incompat at +0x60.
+	# RECOVER (0x4) requires journal replay even for a read-only mount.
+	flags=$(hexdump -v -s 1120 -n 4 -e '1/4 "%u"' "$src") || exit 1
+	case "$flags" in ''|*[!0-9]*) exit 1;; esac
+	if [ $((flags & 4)) = 0 ]; then
+		mount -t ext4 -o ro,nodev,nosuid,noexec "$src" "$dst"
+		exit $?
+	fi
+	[ "$(blockdev --getsize64 "$src")" = 8388608 ] &&
+		grep -q ' /tmp tmpfs ' /proc/mounts || exit 1
+	work=$(mktemp -d /tmp/telstra-mcf.XXXXXX) || exit 1
+	img=$work/mcf.img
+	trap 'rm -f "$img"; rmdir "$work"' EXIT
+	trap 'exit 1' INT TERM HUP
+	dd if="$src" of="$img" bs=64k count=128 2>/dev/null &&
+		[ -f "$img" ] && [ ! -L "$img" ] && [ "$(wc -c < "$img")" -eq 8388608 ] &&
+		cmp -s "$src" "$img" || { log "$name: RAM copy failed"; exit 1; }
+	# Check the ext4 magic, HAS_JOURNAL, an internal journal inode
+	# and no external journal device before running e2fsck.
+	compat=$(hexdump -s 1116 -n 4 -e '1/4 "%u"' "$img") || exit 1
+	[ -n "$compat" ] && [ $((compat & 4)) != 0 ] &&
+		[ "$(hexdump -s 1080 -n 2 -e '1/2 "%x"' "$img")" = ef53 ] &&
+		[ "$(hexdump -s 1248 -n 4 -e '1/4 "%u"' "$img")" -gt 0 ] &&
+		[ "$(hexdump -s 1252 -n 4 -e '1/4 "%u"' "$img")" = 0 ] &&
+		[ $((flags & 8)) = 0 ] || { log "$name: expected an internal ext4 journal"; exit 1; }
+	log "$name: replaying ext4 journal in RAM only"
+	rc=0
+	/usr/sbin/e2fsck -p -E journal_only "$img" >/dev/null 2>&1 || rc=$?
+	[ "$rc" -le 1 ] || { log "$name: journal replay failed ($rc)"; exit 1; }
+	after=$(hexdump -v -s 1120 -n 4 -e '1/4 "%u"' "$img") || exit 1
+	[ -n "$after" ] && [ $((after & 4)) = 0 ] &&
+		/usr/sbin/e2fsck -fn "$img" >/dev/null 2>&1 &&
+		[ "$(blockdev --getro "$src")" = 1 ] || { log "$name: RAM check failed"; exit 1; }
+	mount -t ext4 -o loop,ro,nodev,nosuid,noexec "$img" "$dst" || exit 1
+	log "$name: checked RAM copy mounted read-only"
+)
+
 mkdir -p /mnt/vendor
 grep -q ' /mnt/vendor tmpfs ' /proc/mounts || mount -t tmpfs -o mode=755,size=96M telstra-data /mnt/vendor || bad "no memory for the copies"
 if [ $ok = 1 ]; then
 	for m in nvcfg:nvcfg nvdata:nvdata protect1:protect_f protect2:protect_s "mcf1$S:mdota" "mcf2$S:mdota2" fibonv:fibonv; do
 		p=${m%%:*}; t=/mnt/vendor/${m##*:}; b=$(find1 "$p")
 		[ -n "$b" ] && [ ! -e "$t" ] || { bad "partition $p was not found"; continue; }
-		# on a locked device this only works if the files need no repair
-		mount -t ext4 -o ro,nodev,nosuid,noexec "$D/$b" $T/src || { bad "$p could not be opened read-only"; continue; }
+		case "$p" in
+			mcf1"$S"|mcf2"$S") mcf_mount "$D/$b" "$T/src" "$p";;
+			*) mount -t ext4 -o ro,nodev,nosuid,noexec "$D/$b" "$T/src";;
+		esac || { bad "$p could not be opened read-only"; continue; }
 		cp -a $T/src "$t" && sig $T/src > $T/a && sig "$t" > $T/b && [ -s $T/a ] && cmp -s $T/a $T/b || bad "the copy of $p is different"
-		umount $T/src || bad "$p could not be closed"
+		umount "$T/src" || { bad "$p could not be closed"; break; }
 	done
 	for p in nvram:65536 para:1024 proinfo:6144; do
 		q=${p%%:*}; b=$(find1 "$q")
