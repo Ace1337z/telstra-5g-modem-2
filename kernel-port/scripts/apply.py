@@ -209,6 +209,9 @@ if "mediatek,sgmiisys_phy" not in txt:
 \t\t\t\t\t\t\t eth->soc->ana_rgc3,
 \t\t\t\t\t\t\t flags);
 
+\t\tif (!eth->sgmii_pcs[i] && of_machine_is_compatible("telstra,meteor2"))
+\t\t\treturn -ENXIO;
+
 \t\t/* MT6890: companion SGMII PHY analog block (optional) */
 \t\tnp = of_parse_phandle(eth->dev->of_node, "mediatek,sgmiisys_phy", i);
 \t\tif (np) {
@@ -218,6 +221,10 @@ if "mediatek,sgmiisys_phy" not in txt:
 \t\t\t\treturn PTR_ERR(eth->sgmii_phy_regmap[i]);
 \t\t}
 \t}""")
+    # Probe can fail after one or both PCS allocations.
+    a = "\t\terr = mtk_sgmii_init(eth);\n\n\t\tif (err)\n\t\t\treturn err;"
+    if txt.count(a) != 1: sys.exit(f"{ETHC}: sgmii probe anchor not found")
+    txt = txt.replace(a, a.replace("return err;", "goto err_destroy_sgmii;"))
     # analog init: in mtk_mac_finish(), i.e. after the PCS is configured and
     # before the GMAC is connected to the SerDes (the vendor's order)
     a = """\t/* Enable SGMII */
@@ -861,12 +868,18 @@ t = read(MDIO7530)
 if "apply.py 16" not in t:
     a = "\t\tpriv->ports[5 + i].sgmii_pcs = pcs;\n"
     if t.count(a) != 1: sys.exit(f"{MDIO7530}: sgmii_pcs anchor not found")
-    t = t.replace(a, a +
+    # On error destroy the current PCS here. The existing unwind handles port 5.
+    t = t.replace(a,
                   "\t\t/* Meteor2: SGMII PLL spread spectrum off (apply.py 16) */\n"
                   "\t\tif (of_machine_is_compatible(\"telstra,meteor2\")) {\n"
-                  "\t\t\tregmap_clear_bits(regmap, 0x100, BIT(21));\n"
-                  "\t\t\tregmap_clear_bits(regmap, 0x110, BIT(30));\n"
-                  "\t\t}\n")
+                  "\t\t\tret = regmap_clear_bits(regmap, 0x100, BIT(21));\n"
+                  "\t\t\tif (!ret)\n"
+                  "\t\t\t\tret = regmap_clear_bits(regmap, 0x110, BIT(30));\n"
+                  "\t\t\tif (ret) {\n"
+                  "\t\t\t\tmtk_pcs_lynxi_destroy(pcs);\n"
+                  "\t\t\t\tbreak;\n"
+                  "\t\t\t}\n"
+                  "\t\t}\n" + a)
     write(MDIO7530, t)
 
 # ---------------------------------------------------------------------------
@@ -1035,6 +1048,7 @@ if "apply.py 22" not in t:
         "\t\t{ 0x3600, 0x360c }, { 0x4200, 0x42d4 }, { 0x4600, 0x46d4 }, { 0x7000, 0x7038 },\n"
         "\t\t{ 0x7a00, 0x7a7c },\n\t};\n"
         "\tint i;\n\tu32 a;\n\n"
+        "\tif (!priv)\n\t\treturn -ENODEV;\n\n"
         "\tfor (i = 0; i < ARRAY_SIZE(r); i++)\n"
         "\t\tfor (a = r[i][0]; a <= r[i][1]; a += 4)\n"
         "\t\t\tseq_printf(s, \"%04x: %08x\\n\", a, mt7530_read(priv, a));\n"
@@ -1043,7 +1057,7 @@ if "apply.py 22" not in t:
          "\t\tif (ret && priv->irq)\n\t\t\tmt7530_free_irq(priv);\n\t}\n\n\treturn ret;\n}\n")
     if t.count(a) != 1: sys.exit(f"{SW}: mt753x_setup end anchor not found")
     t = t.replace(a, a[:-len("\treturn ret;\n}\n")] +
-                  "\tif (of_machine_is_compatible(\"telstra,meteor2\"))\n"
+                  "\tif (!ret && of_machine_is_compatible(\"telstra,meteor2\"))\n"
                   "\t\tdebugfs_create_devm_seqfile(priv->dev, \"meteor2-mt7531\", NULL, m2_mt7531_show); /* apply.py 22 */\n"
                   "\treturn ret;\n}\n")
     a = "#include <linux/etherdevice.h>\n"

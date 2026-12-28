@@ -1,4 +1,4 @@
-df08c8ccf9b1c8b01bac4396036a590fbca41aa85eb2c5b58e35e39bf2f532ef  drivers/net/ethernet/mediatek/mtk_eth_soc.c
+4923de825ea91a01403b97c64d09b62ef62c7017e3ae36c04502f9f48b3a153a  drivers/net/ethernet/mediatek/mtk_eth_soc.c
 ca3742c17a59c17700fc779a106ce01147afd08267f5cc25bd9af502fea1f52b  drivers/net/ethernet/mediatek/mtk_eth_soc.h
 0d8309fac8a2755e6efb36b1f461884fd81b40c3795722bcf4041ca799ead039  drivers/net/ethernet/mediatek/mtk_ppe.c
 d1b115d6c9d9db672450889b7384df2028b430a29ccf2073bd4bed270d4430f9  drivers/net/ethernet/mediatek/mtk_ppe.h
