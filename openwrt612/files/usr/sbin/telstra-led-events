@@ -1,0 +1,64 @@
+#!/usr/bin/ucode
+'use strict';
+import * as ubus from 'ubus';
+import * as uloop from 'uloop';
+
+uloop.init();
+let bus = ubus.connect();
+if (!bus)
+    die('No connection to ubus');
+
+// Fold startup and netifd event bursts into one update. Keep AT queries
+// outside the event loop so that LIGHT can still turn off the LEDs.
+let links, signal, dirty, refresh, poll;
+refresh = uloop.timer(-1, () => {
+    if (links) {
+        dirty = true;
+        return;
+    }
+    dirty = false;
+    links = uloop.process('/usr/sbin/telstra-leds', ['links'], null, () => {
+        links = null;
+        if (dirty)
+            refresh.set(50);
+    });
+});
+function sample() {
+    if (!signal)
+        signal = uloop.process('/usr/sbin/telstra-leds', ['signal'], null, () => {
+            signal = null;
+        });
+}
+let change = uloop.timer(-1, sample);
+function update() {
+    refresh.set(100);
+    change.set(500);
+}
+let wan = bus.listener('network.interface', (event, data) => {
+    if (data.interface == 'wan')
+        update();
+});
+let light = bus.listener('telstra.leds', update);
+// hostapd publishes the BSS object before the AP is necessarily enabled.
+let settled = uloop.timer(-1, () => refresh.set(50));
+function radioChange() {
+    refresh.set(350);
+    settled.set(3000);
+}
+let objects = bus.listener('ubus.object.*', (event, data) => {
+    if (match(data.path ?? '', /^hostapd\./))
+        radioChange();
+});
+let bss = bus.subscriber((req) => {
+    if (match(req.type, /^bss\./))
+        radioChange();
+}, null, ['hostapd']);
+// Recover missed notifications and poll the radio signal every 45 seconds.
+poll = uloop.timer(45000, () => {
+    update();
+    poll.set(45000);
+});
+if (!wan || !light || !objects || !bss)
+    die('Cannot subscribe to LED state changes');
+update();
+uloop.run();

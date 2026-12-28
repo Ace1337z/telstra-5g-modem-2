@@ -123,7 +123,15 @@ ck "LuCI package manager and APK feeds" '[ -x $R/usr/libexec/package-manager-cal
 ck "persistent random seed support without a preinstalled seed" '[ -x $R/sbin/urandom_seed ] && [ -x $R/etc/init.d/urandom_seed ] && [ -s $R/lib/preinit/81_urandom_seed ] && [ ! -e $R/etc/urandom.seed ]'
 ck "PPPoE daemon, protocol and plugin" '[ -x $R/usr/sbin/pppd ] && [ -x $R/lib/netifd/proto/ppp.sh ] && [ -s $R/usr/lib/pppd/*/pppoe.so ]'
 ck "Cellular page" '[ -f $R/www/luci-static/resources/view/telstra/cellular.js ] && [ -x $R/usr/libexec/rpcd/telstra-cell ]'
-for f in $R/etc/init.d/telstra-* $R/usr/sbin/telstra-* $R/lib/netifd/proto/telstra.sh $R/lib/upgrade/platform.sh $R/etc/uci-defaults/9*-telstra-* $R/etc/board.d/02_network; do sh -n $f || { echo "FAIL syntax $f"; bad=1; }; done
+for f in $R/etc/init.d/telstra-* $R/usr/sbin/telstra-* $R/lib/netifd/proto/telstra.sh $R/lib/upgrade/platform.sh $R/etc/uci-defaults/9*-telstra-* $R/etc/board.d/02_network; do
+    if [ "$f" = "$R/usr/sbin/telstra-led-events" ]; then
+        mkdir -p "$R/tmp"
+        chroot "$R" /usr/bin/ucode -c -o /tmp/telstra-led-events.uc /usr/sbin/telstra-led-events || bad=1
+        rm -f "$R/tmp/telstra-led-events.uc"
+    else
+        sh -n "$f" || { echo "FAIL syntax $f"; bad=1; }
+    fi
+done
 [ $bad = 0 ] || { echo "CHECKS FAILED"; exit 1; }
 du -sh $R | cut -f1
 
