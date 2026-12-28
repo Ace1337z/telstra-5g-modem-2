@@ -48,3 +48,35 @@ class StatusLEDs(unittest.TestCase):
         self.assertEqual(self.run_loop(''), 0)
         self.assertEqual(self.run_loop('hostapd.ap0'), 0)
         self.assertEqual(self.run_loop('hostapd.ap0 hostapd.ap1'), 255)
+
+    def test_owner_and_signal(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            script = SCRIPT.replace('/sys/class/leds', './leds').replace('/tmp/telstra', './state')
+            script = script.replace('/usr/sbin/telstra-at', './at')
+            for name in ('internet:single', 'wifi:green', 'signal:red', 'signal:green', '5g:signal'):
+                led = folder / 'leds' / name
+                led.mkdir(parents=True)
+                (led / 'brightness').write_text('0')
+            at = folder / 'at'
+            at.write_text('#!/bin/sh\ncat sample\n')
+            at.chmod(0o755)
+            owned = """uci() { echo "system.custom.sysfs='wifi:green'"; }\n"""
+
+            def run(mode, sample=''):
+                (folder / 'sample').write_text(sample)
+                subprocess.run(['sh', '-c', MOCK + owned + 'objects=hostapd.ap1\n' + script, 'test', mode],
+                               cwd=work, timeout=5, check=True)
+
+            run('links')
+            self.assertEqual((folder / 'leds/wifi:green/brightness').read_text(), '0')
+            self.assertEqual((folder / 'leds/internet:single/brightness').read_text().strip(), '255')
+            run('signal', '+ECSQ:0,0,0,0,0,0,-340,32768\n')
+            state = folder / 'state/led-signal'
+            self.assertEqual(state.read_text().strip(), 'green 0 1')
+            run('signal', '+ECSQ:0,0,0,0,0,0,-364,4096\n')
+            self.assertEqual(state.read_text().strip(), 'green 0 0')
+            run('signal')
+            self.assertEqual(state.read_text().strip(), 'green 1 0')
+            run('signal')
+            self.assertEqual(state.read_text().strip(), 'red 1 0')

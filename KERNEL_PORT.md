@@ -716,9 +716,10 @@ first starts failed silently; the causes, in the order found:
 4. telstra-data (image 8) locked the whole disk: on 6.12 a read-only whole disk makes every partition read-only
    (4.19 kept them apart), so OpenWrt's settings area went read-only seconds after mount_root. The 6.12 version keeps
    the disk holding the system partition writable as a whole device and locks every other partition.
-5. The LAN transmit path died whenever the DSA conduit eth1 was stopped and started again (QDMA queue 5 never
-   completed; also on the test system once its MAC change did that). apply.py 30: on MT6890 the conduit, once up,
-   only stops/starts its queues; the link and SerDes stay up. (The SGMII analog init also runs once per path now.)
+5. Reopening the DSA conduit or the WAN used to stall TX. The MT6890
+   LynxI PCS retains its mode across a same-mode restart to match the
+   analogue PHY. The conduit now uses the normal phylink and DMA
+   reference-counting paths, including when both Ethernet links close.
 6. IPv6: the carrier's RA on the point-to-point link gives the /64 but no default router; telstra.sh adds the IPv6
    default route over ccmni (proto_add_ipv6_route :: 0). The /64 reaches the LAN through the wan_6 DHCPv6 child
    (extendprefix).
