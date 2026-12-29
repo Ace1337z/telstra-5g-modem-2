@@ -1,0 +1,94 @@
+--- a/drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.h
++++ b/drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.h
+@@ -421,6 +421,7 @@
+ 	HIFDPMAIF_STATE_PWROFF,
+ 	HIFDPMAIF_STATE_PWRON,
+ 	HIFDPMAIF_STATE_EXCEPTION,
++	HIFDPMAIF_STATE_MED_FAILED,
+ 	HIFDPMAIF_STATE_MAX,
+ };
+ 
+--- a/drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c
++++ b/drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c
+@@ -4399,9 +4399,14 @@
+ #endif
+ 	unsigned int reg_value;
+ 
++#ifdef _DPMAIF_MED_SUPPORT_
++	/* Failed START does not prove that the remote DMA engine is idle. */
++	if (dpmaif_ctrl->dpmaif_state == HIFDPMAIF_STATE_MED_FAILED)
++		return -EIO;
++#endif
+ 	if (dpmaif_ctrl->dpmaif_state == HIFDPMAIF_STATE_PWRON) {
+ #ifdef _DPMAIF_MED_SUPPORT_
+-		/* PWRON alone can survive a failed MED handshake or STOP. */
++		/* PWRON alone can survive an unconfirmed STOP. */
+ 		if (!med_running())
+ 			return -EIO;
+ #endif
+@@ -4565,7 +4570,15 @@
+ #if defined(_DPMAIF_MED_SUPPORT_) && defined(CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT)
+ 	ret = med_start();
+ 	if (ret) {
++		/* Block the fast paths but keep buffers mapped until STOP
++		 * confirms that the remote processor relinquished them.
++		 */
++		WRITE_ONCE(dpmaif_ctrl->dpmaif_state, HIFDPMAIF_STATE_MED_FAILED);
+ 		dpmaif_disable_irq(dpmaif_ctrl);
++#if DPMAIF_TRAFFIC_MONITOR_INTERVAL
++		del_timer_sync(&dpmaif_ctrl->traffic_monitor);
++#endif
++		CCCI_ERROR_LOG(-1, TAG, "MED startup failed: %d\n", ret);
+ 		return ret;
+ 	}
+ 	ccci_dpmaif_notify(CCCI_DPMAIF_EVENT_READY);
+--- a/drivers/misc/mediatek/eccci/hif/ccci_hif.c
++++ b/drivers/misc/mediatek/eccci/hif/ccci_hif.c
+@@ -333,7 +333,7 @@
+ 
+ 	switch (state) {
+ 	case BOOT_WAITING_FOR_HS1:
+-		ccci_hif_start();
++		ret = ccci_hif_start();
+ 		break;
+ 	case READY:
+ 		break;
+--- a/drivers/misc/mediatek/eccci/fsm/ccci_fsm.c
++++ b/drivers/misc/mediatek/eccci/fsm/ccci_fsm.c
+@@ -89,6 +89,8 @@
+ static inline int fsm_broadcast_state(struct ccci_fsm_ctl *ctl,
+ 	enum MD_STATE state)
+ {
++	int ret;
++
+ 	if (unlikely(ctl->md_state != BOOT_WAITING_FOR_HS2 && state == READY)) {
+ 		CCCI_NORMAL_LOG(ctl->md_id, FSM,
+ 		"ignore HS2 when md_state=%d\n",
+@@ -105,11 +107,11 @@
+ 	 * otherwise send message on HS2 may fail
+ 	 */
+ 	ccci_port_md_status_notify(ctl->md_id, state);
+-	ccci_hif_state_notification(ctl->md_id, state);
++	ret = ccci_hif_state_notification(ctl->md_id, state);
+ #ifdef FEATURE_SCP_CCCI_SUPPORT
+ 	schedule_work(&ctl->scp_ctl.scp_md_state_sync_work);
+ #endif
+-	return 0;
++	return ret;
+ }
+ 
+ static void fsm_routine_zombie(struct ccci_fsm_ctl *ctl)
+@@ -308,8 +310,11 @@
+ 	spin_unlock_irqrestore(&ctl->event_lock, flags);
+ 	/* 3. action and poll event queue */
+ 	ccci_md_pre_start(ctl->md_id);
+-	fsm_broadcast_state(ctl, BOOT_WAITING_FOR_HS1);
+-	ret = ccci_md_start(ctl->md_id);
++	ret = fsm_broadcast_state(ctl, BOOT_WAITING_FOR_HS1);
++	if (ret)
++		CCCI_ERROR_LOG(ctl->md_id, FSM, "HIF startup failed: %d\n", ret);
++	else
++		ret = ccci_md_start(ctl->md_id);
+ 	if (ret) {
+ 		fsm_routine_exception(ctl, NULL, EXCEPTION_START_FAILED);
+ 		fsm_finish_command(ctl, cmd, -1);
