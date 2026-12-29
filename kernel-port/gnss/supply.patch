@@ -1,0 +1,25 @@
+--- a/gps/data_link/linux/gps_each_device.c
++++ b/gps/data_link/linux/gps_each_device.c
+@@ -509,7 +509,9 @@
+-	dvfsrc_vcore_power = regulator_get(dev, "mtk-vcore");
+-	if (!dvfsrc_vcore_power)
+-		GDL_LOGE_INI("regulator_get fail");
+-	else {
+-		ret = regulator_set_voltage(dvfsrc_vcore_power, vcore_uV, INT_MAX);
+-		if (ret < 0)
+-			GDL_LOGE_INI("regulator_set_voltage fail");
++	/* Do not acknowledge a DSP voltage vote on a dummy supply. */
++	dvfsrc_vcore_power = regulator_get_optional(dev, "mtk-vcore");
++	if (IS_ERR(dvfsrc_vcore_power))
++		return NULL;
++
++	ret = regulator_set_voltage(dvfsrc_vcore_power, vcore_uV, INT_MAX);
++	if (ret < 0) {
++		regulator_put(dvfsrc_vcore_power);
++		return NULL;
+--- a/gps/data_link/linux/gps_dl_linux_plat_drv.c
++++ b/gps/data_link/linux/gps_dl_linux_plat_drv.c
+@@ -396 +396,2 @@
+-	gps_dl_get_reserved_memory(&pdev->dev);
++	if (gps_dl_get_reserved_memory(&pdev->dev))
++		return -EINVAL;
