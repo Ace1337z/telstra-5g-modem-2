@@ -1,0 +1,68 @@
+--- a/drivers/net/ethernet/mediatek/mtk_wed.c
++++ b/drivers/net/ethernet/mediatek/mtk_wed.c
+@@ -2804,22 +2804,19 @@
+  */
+ int mt6890_wed_ap_index(struct mtk_eth *eth, int ifindex, bool rx)
+ {
+-#if IS_ENABLED(CONFIG_CFG80211)
+-	struct device *parent = NULL;
++#if IS_ENABLED(CONFIG_CFG80211_HEADERS)
+ 	struct net_device *ndev;
+-	struct wireless_dev *wdev;
+ 	int i, index = -EOPNOTSUPP;
+ 
++	/* The attach/detach mutex pins the device and driver callback.
++	 * Take it before RCU. The callback never retains ndev.
++	 */
++	mutex_lock(&hw_lock);
+ 	rcu_read_lock();
+ 	ndev = dev_get_by_index_rcu(&init_net, ifindex);
+-	wdev = ndev ? ndev->ieee80211_ptr : NULL;
+-	if (wdev && wdev->iftype == NL80211_IFTYPE_AP && netif_running(ndev))
+-		parent = get_device(wiphy_dev(wdev->wiphy));
+-	rcu_read_unlock();
+-	if (!parent)
+-		return -EOPNOTSUPP;
+-
+-	mutex_lock(&hw_lock);
++	if (!ndev || !netif_running(ndev) || !ndev->ieee80211_ptr)
++		goto out;
++
+ 	for (i = 0; i < 2 && i < eth->soc->ppe_num; i++) {
+ 		struct mtk_wed_hw *hw = hw_list[i];
+ 		struct mtk_wed_device *wed;
+@@ -2829,8 +2826,8 @@
+ 		wed = hw->wed_dev;
+ 		if (!wed || !READ_ONCE(wed->running) ||
+ 		    wed->wlan.bus_type != MTK_WED_BUS_PCIE ||
+-		    !wed->wlan.pci_dev || &wed->wlan.pci_dev->dev != parent ||
+-		    wed->wdma_idx != i)
++		    !wed->wlan.pci_dev || wed->wdma_idx != i ||
++		    !wed->wlan.owns_ap || !wed->wlan.owns_ap(wed, ndev))
+ 			continue;
+ 		if (rx && (!mtk_wed_get_rx_capa(wed) ||
+ 			   !test_bit(i, &mt6890_wo_active) || mt6890_wo_broken))
+@@ -2838,8 +2835,9 @@
+ 		index = i;
+ 		break;
+ 	}
++out:
++	rcu_read_unlock();
+ 	mutex_unlock(&hw_lock);
+-	put_device(parent);
+ 	return index;
+ #else
+ 	return -EOPNOTSUPP;
+--- a/include/linux/soc/mediatek/mtk_wed.h
++++ b/include/linux/soc/mediatek/mtk_wed.h
+@@ -182,6 +182,10 @@
+ 		} ind_cmd;
+ 
+ 		u32 (*init_buf)(void *ptr, dma_addr_t phys, int token_id);
++		/* The backported wireless stack owns the wireless_dev layout.
++		 * Called under hw_lock and RCU, must not sleep.
++		 */
++		bool (*owns_ap)(struct mtk_wed_device *wed, struct net_device *ndev);
+ 		int (*offload_enable)(struct mtk_wed_device *wed);
+ 		void (*offload_disable)(struct mtk_wed_device *wed);
+ 		u32 (*init_rx_buf)(struct mtk_wed_device *wed, int size);

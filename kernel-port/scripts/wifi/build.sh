@@ -43,6 +43,10 @@ wc -l patches.list
 # The 6.12 WED v2 API, per-domain EEPROMs and host RX reorder on MT6890.
 patch --batch --forward --fuzz=0 -p1 -d mt76 < "$here/mt76-meteor2.patch"
 patch --batch --forward --fuzz=0 -p6 -d mt76 < "$here/../mt76-rx-amsdu.patch"
+# Only the MED + external Wi-Fi kernel provides the WED ownership callback.
+if grep -qx CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT=y "$kernel/.config"; then
+    patch --batch --forward --fuzz=0 -p1 -d mt76 < "$here/mt76-med.patch"
+fi
 bash "$here/modules.sh" "$kernel" "$work"
 mkdir modules
 for module in bp/compat/compat bp/net/wireless/cfg80211 bp/net/mac80211/mac80211 \
