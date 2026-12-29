@@ -1341,30 +1341,34 @@ static int __maybe_unused mtk_pcie_resume_noirq(struct device *dev)
 
 	mtk_pcie_resume_noirq_fixup_mt6890(port);
 
-	phy_power_on(port->phy);
+	err = phy_power_on(port->phy);
+	if (err)
+		goto suspend;
 
 	for (i = 0; i < port->num_clks; i++) {
 		err = clk_prepare_enable(port->clks[i]);
-		if (err < 0) {
-			while (--i >= 0)
-				clk_disable_unprepare(port->clks[i]);
-			return err;
-		}
+		if (err)
+			goto disable_clks;
 	}
 
 	err = mtk_pcie_startup_port(port);
 	if (err) {
 		dev_notice(port->dev, "resume failed\n");
-		return err;
+		goto disable_clks;
 	}
 
 	port->is_suspended = false;
-
 	mtk_pcie_irq_restore(port);
-
 	dev_info(port->dev, "resume done\n");
-
 	return 0;
+
+disable_clks:
+	while (--i >= 0)
+		clk_disable_unprepare(port->clks[i]);
+	phy_power_off(port->phy);
+suspend:
+	mtk_pcie_suspend_noirq_fixup_mt6890(port);
+	return err;
 }
 
 static const struct dev_pm_ops mtk_pcie_pm_ops = {
