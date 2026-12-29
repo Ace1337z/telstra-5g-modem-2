@@ -79,3 +79,15 @@ RX=$2
         self.assertIn('!mtk_wed_sw_reorder(&dev->mmio.wed)', PATCH)
         self.assertIn('req.ring[0].base = cpu_to_le32(0x2000)', PATCH)
         self.assertIn('wocpu1_emi@50040000', PATCH)
+
+    def test_restart_readiness(self):
+        patch = (SCRIPTS / 'mt6890-wo-restart.patch').read_text()
+        stop = patch.split('@@ mtk_wed_stop(', 1)[1].split('@@', 1)[0]
+        self.assertLess(stop.index('WRITE_ONCE(dev->running, false)'),
+                        stop.index('+\tmtk_wed_dma_disable(dev);'))
+        start = patch.split('@@ mtk_wed_start(', 1)[1]
+        self.assertLess(start.index('WRITE_ONCE(dev->running, false)'),
+                        start.index('+\tif (mtk_wed_get_rx_capa(dev)'))
+        self.assertIn('WRITE_ONCE(dev->running, true)', start)
+        for i in range(2):
+            self.assertIn(f'MODULE_FIRMWARE("mediatek/mt6890_wo{i}.bin");', patch)
