@@ -104,6 +104,24 @@ class Pair(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 PAIR['check_tree'](invalid)
 
+    def test_backport_files_in_builtin_rootfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'root'
+            folder = root/'lib/modules/6.12.122'
+            folder.mkdir(parents=True)
+            blob = Path(tmp)/'test.squashfs'
+            for module in ('mt76', 'compat', 'cfg80211', 'mac80211'):
+                path = folder/(module + '.ko')
+                path.write_bytes(b'x')
+                subprocess.run(['mksquashfs', root, blob, '-noappend', '-quiet', '-no-progress',
+                                '-processors', '1'], check=True)
+                if module == 'mt76':
+                    self.assertEqual(PAIR['backports'](blob, []), [])
+                else:
+                    with self.subTest(module=module), self.assertRaises(SystemExit):
+                        PAIR['backports'](blob, [])
+                path.unlink()
+
     def test_all_base_modules(self):
         script = HERE / 'files/lib/upgrade/platform.sh'
         with tempfile.TemporaryDirectory() as tmp:
@@ -137,6 +155,13 @@ class Pair(unittest.TestCase):
             self.assertTrue(matches())  # built into both kernels
 
             stack = ('compat.ko', 'cfg80211.ko', 'mac80211.ko')
+            for name in stack:
+                for folder in (old, new):
+                    with self.subTest(extra=name, folder=folder.name):
+                        (folder/name).write_text(name)
+                        self.assertFalse(matches())
+                        (folder/name).unlink()
+            self.assertTrue(matches())
             for name in stack:
                 (new/name).write_text(name)
             self.assertFalse(matches())
