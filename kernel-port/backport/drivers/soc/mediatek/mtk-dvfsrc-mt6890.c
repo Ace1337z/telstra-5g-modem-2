@@ -145,6 +145,11 @@ static int __init mt6890_dvfsrc_start(void)
 	if (!dvfsrc_inited)
 		return 0;
 	arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL, VCOREFS_CMD_START, 0, 0, 0, 0, 0, 0, &r);
+	if (r.a0) {
+		pr_err("mt6890-dvfsrc: firmware rejected DVFS start (%lx)\n", r.a0);
+		return -EIO;
+	}
+
 	writel((readl(dvfsrc_base + DVFSRC_SW_REQ) & ~(0x7 << 4)) | ((dvfsrc_vcore_level & 0x7) << 4),
 	       dvfsrc_base + DVFSRC_SW_REQ);
 	pr_info("mt6890-dvfsrc: Vcore DVFS started (%lx), Vcore level request %u, DVFSRC level %08x\n",
@@ -162,6 +167,8 @@ static struct platform_driver mt6890_dvfsrc_driver = {
 	.probe = mt6890_dvfsrc_probe,
 	.driver = {
 		.name = "mt6890-dvfsrc",
+		/* INIT must finish before the late START initcall. */
+		.probe_type = PROBE_FORCE_SYNCHRONOUS,
 		.of_match_table = mt6890_dvfsrc_of_match,
 		.suppress_bind_attrs = true,
 	},
