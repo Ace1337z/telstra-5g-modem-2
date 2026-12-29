@@ -311,3 +311,92 @@
  	return 0;
  }
  
+--- a/drivers/net/wireless/mediatek/mt76/agg-rx.c
++++ b/drivers/net/wireless/mediatek/mt76/agg-rx.c
+@@ -239,6 +239,51 @@
+ 	spin_unlock_bh(&tid->lock);
+ }
+ 
++/* The MT6890 PPE forwards translated frames without the host. The gaps this
++ * leaves in the sequence numbers are not losses: waiting for them delays every
++ * frame, and once more than half of the number space went past the host, the
++ * reorder window would drop all that follow. WO has already put the frames in
++ * order, so only drop a retry that was passed up a moment ago.
++ */
++void mt76_rx_aggr_dedup(struct sk_buff *skb, struct sk_buff_head *frames)
++{
++	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
++	struct mt76_wcid *wcid = status->wcid;
++	u8 tidno = status->qos_ctl & IEEE80211_QOS_CTL_TID_MASK;
++	u8 ackp = status->qos_ctl & IEEE80211_QOS_CTL_ACK_POLICY_MASK;
++	u32 now = jiffies;
++	struct mt76_rx_tid *tid;
++	bool dup = false;
++	u16 sn;
++	int i;
++
++	if (!wcid_to_sta(wcid) || !status->aggr ||
++	    ackp == IEEE80211_QOS_CTL_ACK_POLICY_NOACK)
++		goto out;
++
++	tid = rcu_dereference(wcid->aggr[tidno]);
++	if (!tid)
++		goto out;
++
++	status->flag |= RX_FLAG_DUP_VALIDATED;
++	sn = status->seqno | BIT(15); /* an empty slot never matches */
++	i = status->seqno % ARRAY_SIZE(tid->seen);
++	spin_lock_bh(&tid->lock);
++	if (!tid->stopped) {
++		dup = tid->seen[i].sn == sn &&
++		      !time_after32(now, tid->seen[i].time + HZ / 20);
++		tid->seen[i].sn = sn;
++		tid->seen[i].time = now;
++	}
++	spin_unlock_bh(&tid->lock);
++
++out:
++	if (dup)
++		dev_kfree_skb(skb);
++	else
++		__skb_queue_tail(frames, skb);
++}
++
+ int mt76_rx_aggr_start(struct mt76_dev *dev, struct mt76_wcid *wcid, u8 tidno,
+ 		       u16 ssn, u16 size)
+ {
+--- a/drivers/net/wireless/mediatek/mt76/mac80211.c
++++ b/drivers/net/wireless/mediatek/mt76/mac80211.c
+@@ -1496,6 +1496,9 @@
+ 		if (mtk_wed_device_active(&dev->mmio.wed) &&
+ 		    !mtk_wed_sw_reorder(&dev->mmio.wed))
+ 			__skb_queue_tail(&frames, skb);
++		else if (mtk_wed_device_active(&dev->mmio.wed) &&
++			 mtk_wed_get_rx_capa(&dev->mmio.wed))
++			mt76_rx_aggr_dedup(skb, &frames);
+ 		else
+ 			mt76_rx_aggr_reorder(skb, &frames);
+ 	}
+--- a/drivers/net/wireless/mediatek/mt76/mt76.h
++++ b/drivers/net/wireless/mediatek/mt76/mt76.h
+@@ -414,6 +414,12 @@
+ 	spinlock_t lock;
+ 	struct delayed_work reorder_work;
+ 
++	/* last frames passed up, for mt76_rx_aggr_dedup() */
++	struct {
++		u16 sn;
++		u32 time;
++	} seen[64];
++
+ 	u16 id;
+ 	u16 head;
+ 	u16 size;
+@@ -1511,6 +1517,7 @@
+ void mt76_rx_poll_complete(struct mt76_dev *dev, enum mt76_rxq_id q,
+ 			   struct napi_struct *napi);
+ void mt76_rx_aggr_reorder(struct sk_buff *skb, struct sk_buff_head *frames);
++void mt76_rx_aggr_dedup(struct sk_buff *skb, struct sk_buff_head *frames);
+ void mt76_testmode_tx_pending(struct mt76_phy *phy);
+ void mt76_queue_tx_complete(struct mt76_dev *dev, struct mt76_queue *q,
+ 			    struct mt76_queue_entry *e);

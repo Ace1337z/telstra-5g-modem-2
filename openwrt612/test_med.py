@@ -404,6 +404,68 @@ int main(void)
 }
 """)
 
+    def test_wifi_receive_accepts_hardware_gaps(self):
+        delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
+        body = delta.split('/agg-rx.c\n@@', 1)[1].split('\n--- ', 1)[0]
+        body = '\n'.join(l[1:] for l in body.splitlines() if l.startswith('+'))
+        self.run_c("""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int32_t s32;
+#define HZ 100
+#define BIT(n) (1U << (n))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof(*(a)))
+#define IEEE80211_QOS_CTL_TID_MASK 15
+#define IEEE80211_QOS_CTL_ACK_POLICY_MASK 0x60
+#define IEEE80211_QOS_CTL_ACK_POLICY_NOACK 0x20
+#define RX_FLAG_DUP_VALIDATED 1
+#define time_after32(a, b) ((s32)((b) - (a)) < 0)
+#define rcu_dereference(p) (p)
+#define spin_lock_bh(p)
+#define spin_unlock_bh(p)
+#define wcid_to_sta(w) (w)
+struct mt76_rx_tid { int lock; bool stopped; struct { u16 sn; u32 time; } seen[64]; };
+struct mt76_wcid { struct mt76_rx_tid *aggr[16]; };
+struct mt76_rx_status { struct mt76_wcid *wcid; u8 qos_ctl; bool aggr; u32 flag; u16 seqno; };
+struct sk_buff { _Alignas(8) char cb[64]; };
+struct sk_buff_head { int n; };
+static u32 jiffies = -50; /* wraps during the test, as after boot */
+static int dropped;
+#define dev_kfree_skb(s) (dropped++)
+#define __skb_queue_tail(q, s) ((q)->n++)
+""" + body + """
+static struct mt76_rx_tid tid;
+static struct mt76_wcid wcid = { .aggr = { &tid } };
+static struct sk_buff_head q;
+static bool rx(u16 sn)
+{
+    struct sk_buff skb;
+    int n = q.n;
+    *(struct mt76_rx_status *)skb.cb =
+        (struct mt76_rx_status){ .wcid = &wcid, .aggr = true, .seqno = sn & 4095 };
+    mt76_rx_aggr_dedup(&skb, &q);
+    return q.n > n;
+}
+int main(void)
+{
+    assert(rx(0) && !rx(0));                /* the first number, then its retry */
+    assert(rx(1) && rx(2) && !rx(1));       /* a retry after a newer frame */
+    assert(rx(90) && rx(3000) && rx(2100)); /* the hardware took the rest */
+    jiffies += 6;
+    for (u32 sn = 0; sn < 40000; sn += 37) { /* wraps, two frames a tick */
+        jiffies += (sn / 37) & 1;
+        assert(rx(sn));
+        assert(!rx(sn));
+    }
+    jiffies += 6;
+    assert(rx(39997));                      /* an old number is a new frame */
+    tid.stopped = true;
+    assert(rx(7) && rx(7));                 /* no session, no check */
+}
+""")
+
     def test_ports_closed_keep_engines(self):
         delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
         claim, first = ['\n'.join(l[1:] for l in delta.split('/' + name + '\n@@', 1)[1].split('\n--- ', 1)[0]

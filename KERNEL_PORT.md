@@ -930,8 +930,10 @@ The WO processors need device and BSS updates as well as STA_REC. Without
 those updates, the RTQM R2H counter followed every frame even with translated
 headers. With the updates, R2Q and Q2N grew on both radios and the PPE
 bound flows to MDMA. This profile enables RX header translation in WED RX
-mode and retains host reorder processing. Check for duplicate delivery and
-loss under retries before enabling this in production.
+mode. Hardware forwarding leaves gaps in the sequence numbers the host sees,
+so the host relies on WO for the frame order and only drops recent duplicates.
+Check for duplicate delivery and loss under retries before enabling this in
+production.
 
 Run `python3 -m unittest discover -s openwrt612 -p 'test_med.py'` to test
 the mailbox layout, descriptor decoding and WO command gate on the host.
