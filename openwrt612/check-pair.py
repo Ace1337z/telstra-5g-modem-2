@@ -15,6 +15,19 @@ def require(ok, message):
         raise SystemExit(message)
 
 
+def backports(rootfs, config):
+    names = ['compat', 'cfg80211', 'mac80211']
+    if 'CONFIG_CFG80211_HEADERS=y' in config:
+        return names
+    # Extra modules can switch telstra-wifi to the backports loader.
+    folder = 'lib/modules/6.12.122'
+    listing = subprocess.check_output(['unsquashfs', '-l', str(rootfs), folder], text=True)
+    for name in names:
+        require(not any(line.endswith('/' + folder + '/' + name + '.ko')
+                        for line in listing.splitlines()), 'Unexpected backport: ' + name)
+    return []
+
+
 def check_band_tools(rootfs):
     for name in ('usr/sbin/telstra-bands', 'usr/libexec/telstra/telstra-bands'):
         entries = subprocess.check_output(['unsquashfs', '-ll', str(rootfs), name], text=True)
@@ -102,8 +115,7 @@ def main():
             and b'bootguard' in read('etc/preinit'), 'Unexpected system or missing bootguard')
     modules = ['mt76', 'mt76-connac-lib', 'mt7915e']
     config = (args.notes.parent / 'config').read_text().splitlines()
-    if 'CONFIG_CFG80211_HEADERS=y' in config:
-        modules.extend(['compat', 'cfg80211', 'mac80211'])
+    modules.extend(backports(args.rootfs, config))
     if 'CONFIG_NFT_FLOW_OFFLOAD=m' in config:
         modules.append('nft_flow_offload')
         require(read('etc/modules.d/25-nft-offload').strip() == b'nft_flow_offload',
