@@ -48,7 +48,8 @@ class Ssh(unittest.TestCase):
                 self.assertEqual('netdev' in out, bool(iface))
 
     def test_changed_package_stops_the_build(self):
-        for text in (SCRIPT.replace('-l "${ndev}"', '-l "${dev}"'),
+        unrelated = SCRIPT.replace('-l "${ndev}"', '-l "${dev}"') + 'procd_set_param netdev "${other}"\n'
+        for text in (unrelated, SCRIPT.replace('-l "${ndev}"', '-l "${dev}"'),
                      SCRIPT.replace('\tprocd_close', '\tprocd_set_param netdev "${ndev}"\n\tprocd_close')):
             run, _ = self.edit(text)
             self.assertNotEqual(run.returncode, 0)
