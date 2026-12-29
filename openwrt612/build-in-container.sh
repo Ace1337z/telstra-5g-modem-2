@@ -83,6 +83,13 @@ sed -i "/^[[:space:]]*set system[.]@system\\[-1\\][.]log_size='128'$/a\\		set sy
 # no admin password at first start (the OpenWrt default; the owner sets one in LuCI); SSH only on the home network
 sed -i 's/^root:[^:]*:/root::/' "$R/etc/shadow"
 printf "config dropbear main\n\toption enable '1'\n\toption PasswordAuth 'on'\n\toption RootPasswordAuth 'on'\n\toption Port '22'\n\toption DirectInterface 'lan'\n" > "$R/etc/config/dropbear"
+# A network restart recreates br-lan. The SSH command line stays the same, so
+# procd kept the old process, bound to the bridge that is gone, and every new
+# login was refused. Let procd watch the device, as dnsmasq does.
+ssh_init="$R/etc/init.d/dropbear"
+sed -i '/^[[:space:]]*procd_append_param command -l "${ndev}" -p "${Port}"$/a\
+		procd_set_param netdev "${ndev}"' "$ssh_init"
+[ "$(grep -c 'procd_set_param netdev' "$ssh_init")" = 1 ] || { echo "unexpected dropbear init script" >&2; exit 1; }
 echo "$V" > "$R/etc/telstra-image"; echo "telstra-own-build $V (OpenWrt 25.12.7, Linux $(ls $R/lib/modules)) $(date -u +%Y-%m-%dT%H:%MZ)" > "$R/etc/telstra-build"
 
 echo "### 6. checks"
