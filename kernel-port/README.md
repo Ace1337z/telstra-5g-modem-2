@@ -242,6 +242,15 @@ the 6.12 WED interface and the board's host reorder path. It records
 the applied package patches in `/k/linux/owrt-wifi/patches.list`.
 Only the MT7915 family is built.
 
+With both `OPENWRT_WIFI=1` and `MT6890_MED=1`, the external driver identifies
+its own APs for WED by PCI parent. It supplies device and BSS records to WO
+and handles sparse sequence numbers on translated WED RX frames. Other
+frames retain host reorder. Run `python3 scripts/wifi/test-med.py` from
+`kernel-port` to check the retry window and 12-bit sequence wrap on a host
+with a C compiler. Verify both MDMA and the matching return WDMA binding
+under forwarded traffic on each radio. A Wi-Fi association alone cannot
+confirm hardware forwarding.
+
 Rebuild and install the matching kernel and rootfs together when switching
 stacks. Existing rootfs-only upgrades require identical wireless modules.
 After boot, check `/proc/modules`, the telstra-wifi log, both radios in

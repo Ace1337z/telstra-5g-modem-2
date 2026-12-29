@@ -1,0 +1,221 @@
+--- a/agg-rx.c
++++ b/agg-rx.c
+@@ -241,6 +241,55 @@
+ 	spin_unlock_bh(&tid->lock);
+ }
+ 
++/* The MT6890 PPE forwards translated frames without the host. The gaps this
++ * leaves in the sequence numbers are not losses: waiting for them delays every
++ * frame, and once more than half of the number space went past the host, the
++ * reorder window would drop all that follow. WO has already put the frames in
++ * order. A sequence number can wrap even during this short window, so
++ * require the Retry bit from RXD group 4 as well. Never extend the window
++ * when dropping retries.
++ */
++void mt76_rx_aggr_dedup(struct sk_buff *skb, struct sk_buff_head *frames)
++{
++	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
++	struct mt76_wcid *wcid = status->wcid;
++	u8 tidno = status->qos_ctl & IEEE80211_QOS_CTL_TID_MASK;
++	u8 ackp = status->qos_ctl & IEEE80211_QOS_CTL_ACK_POLICY_MASK;
++	u32 now = jiffies;
++	struct mt76_rx_tid *tid;
++	bool dup = false;
++	u16 sn;
++	int i;
++
++	if (!wcid_to_sta(wcid) || !status->aggr ||
++	    ackp == IEEE80211_QOS_CTL_ACK_POLICY_NOACK)
++		goto out;
++
++	tid = rcu_dereference(wcid->aggr[tidno]);
++	if (!tid)
++		goto out;
++
++	status->flag |= RX_FLAG_DUP_VALIDATED;
++	sn = status->seqno | BIT(15); /* an empty slot never matches */
++	i = status->seqno % ARRAY_SIZE(tid->seen);
++	spin_lock_bh(&tid->lock);
++	if (!tid->stopped) {
++		dup = status->retry && tid->seen[i].sn == sn &&
++		      !time_after32(now, tid->seen[i].time + HZ / 20);
++		if (!dup) {
++			tid->seen[i].sn = sn;
++			tid->seen[i].time = now;
++		}
++	}
++	spin_unlock_bh(&tid->lock);
++
++out:
++	if (dup)
++		dev_kfree_skb(skb);
++	else
++		__skb_queue_tail(frames, skb);
++}
++
+ int mt76_rx_aggr_start(struct mt76_dev *dev, struct mt76_wcid *wcid, u8 tidno,
+ 		       u16 ssn, u16 size)
+ {
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -1580,6 +1580,10 @@
+ 		     !mtk_wed_sw_reorder(&dev->mmio.wed)) ||
+ 		    mt76_npu_device_active(dev))
+ 			__skb_queue_tail(&frames, skb);
++		else if (mtk_wed_device_active(&dev->mmio.wed) &&
++			 mtk_wed_get_rx_capa(&dev->mmio.wed) &&
++			 (((struct mt76_rx_status *)skb->cb)->flag & RX_FLAG_8023))
++			mt76_rx_aggr_dedup(skb, &frames);
+ 		else
+ 			mt76_rx_aggr_reorder(skb, &frames);
+ 	}
+--- a/mt76.h
++++ b/mt76.h
+@@ -483,6 +483,11 @@
+ 
+ 	u8 started:1, stopped:1, timer_pending:1;
+ 
++	struct {
++		u32 time;
++		u16 sn;
++	} seen[64];
++
+ 	struct sk_buff *reorder_buf[];
+ };
+ 
+@@ -754,6 +759,7 @@
+ 
+ 	u8 phy_idx:2;
+ 	u8 aggr:1;
++	u8 retry:1;
+ 	u8 qos_ctl;
+ 	u16 seqno;
+ 
+@@ -1806,6 +1812,7 @@
+ 		      struct napi_struct *napi);
+ void mt76_rx_poll_complete(struct mt76_dev *dev, enum mt76_rxq_id q,
+ 			   struct napi_struct *napi);
++void mt76_rx_aggr_dedup(struct sk_buff *skb, struct sk_buff_head *frames);
+ void mt76_rx_aggr_reorder(struct sk_buff *skb, struct sk_buff_head *frames);
+ void mt76_testmode_tx_pending(struct mt76_phy *phy);
+ void mt76_queue_tx_complete(struct mt76_dev *dev, struct mt76_queue *q,
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -408,8 +408,13 @@
+ 
+ 	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
+ 	ieee80211_hw_set(hw, SUPPORTS_TX_ENCAP_OFFLOAD);
++	/* MT6890 needs translated 802.3 frames for RX PPE lookup.
++	 * Keep 802.11 retry/sequence processing for TX-only WED.
++	 */
+ #ifdef CONFIG_NET_MEDIATEK_SOC_WED
+-	if (!mtk_wed_device_active(&mdev->mmio.wed) || !mtk_wed_sw_reorder(&mdev->mmio.wed))
++	if (!mtk_wed_device_active(&mdev->mmio.wed) ||
++	    !mtk_wed_sw_reorder(&mdev->mmio.wed) ||
++	    mtk_wed_get_rx_capa(&mdev->mmio.wed))
+ #endif
+ 		ieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);
+ 	ieee80211_hw_set(hw, SUPPORTS_MULTI_BSSID);
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -537,6 +537,7 @@
+ 
+ 	status->aggr = unicast &&
+ 		       !ieee80211_is_qos_nullfunc(fc);
++	status->retry = ieee80211_has_retry(fc);
+ 	status->qos_ctl = qos_ctl;
+ 	status->seqno = IEEE80211_SEQ_TO_SN(seq_ctrl);
+ 
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -688,12 +688,30 @@
+ 				 sizeof(req), true);
+ }
+ 
++/* MT6890 WO needs the device and BSS records before it can route
++ * translated RX frames to WDMA. Without them it sends everything to
++ * the host, even after a successful STA_REC update.
++ */
++static int mt7915_mcu_wo_update(struct mt7915_dev *dev, int cmd,
++				void *data, int len)
++{
++#ifdef CONFIG_NET_MEDIATEK_SOC_WED
++	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
++
++	if (mtk_wed_device_active(wed) && mtk_wed_sw_reorder(wed) &&
++	    mtk_wed_get_rx_capa(wed))
++		return mtk_wed_device_update_msg(wed, cmd, data, len);
++#endif
++	return 0;
++}
++
+ int mt7915_mcu_add_bss_info(struct mt7915_phy *phy,
+ 			    struct ieee80211_vif *vif, int enable)
+ {
+ 	struct mt7915_vif *mvif = (struct mt7915_vif *)vif->drv_priv;
+ 	struct mt7915_dev *dev = phy->dev;
+ 	struct sk_buff *skb;
++	int ret;
+ 
+ 	if (mvif->mt76.omac_idx >= REPEATER_BSSID_START) {
+ 		mt7915_mcu_muar_config(phy, vif, false, enable);
+@@ -729,6 +747,13 @@
+ 			mt76_connac_mcu_bss_ext_tlv(skb, &mvif->mt76);
+ 	}
+ out:
++	ret = mt7915_mcu_wo_update(dev, MTK_WED_WO_CMD_BSS_INFO,
++				   skb->data, skb->len);
++	if (ret) {
++		dev_kfree_skb(skb);
++		return ret;
++	}
++
+ 	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
+ 				     MCU_EXT_CMD(BSS_INFO_UPDATE), true);
+ }
+@@ -1862,11 +1887,17 @@
+ 			.band_idx = mvif->mt76.band_idx,
+ 		},
+ 	};
++	int ret;
+ 
+ 	if (mvif->mt76.omac_idx >= REPEATER_BSSID_START)
+ 		return mt7915_mcu_muar_config(phy, vif, false, enable);
+ 
+ 	memcpy(data.tlv.omac_addr, vif->addr, ETH_ALEN);
++	ret = mt7915_mcu_wo_update(dev, MTK_WED_WO_CMD_DEV_INFO,
++				   &data, sizeof(data));
++	if (ret)
++		return ret;
++
+ 	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(DEV_INFO_UPDATE),
+ 				 &data, sizeof(data), true);
+ }
+--- a/mt7915/mmio.c
++++ b/mt7915/mmio.c
+@@ -628,6 +628,17 @@
+ 
+ 	return ret;
+ }
++
++/* Runs under RCU and the WED attach/detach lock. Keep STA, AP VLAN,
++ * other PCI devices and detached wireless interfaces off the MED path.
++ */
++static bool mt7915_wed_owns_ap(struct mtk_wed_device *wed, struct net_device *ndev)
++{
++	struct wireless_dev *wdev = ndev->ieee80211_ptr;
++
++	return wdev && wdev->iftype == NL80211_IFTYPE_AP &&
++	       wiphy_dev(wdev->wiphy) == &wed->wlan.pci_dev->dev;
++}
+ #endif
+ 
+ int mt7915_mmio_wed_init(struct mt7915_dev *dev, void *pdev_ptr,
+@@ -644,6 +655,7 @@
+ 		struct pci_dev *pci_dev = pdev_ptr;
+ 
+ 		wed->wlan.pci_dev = pci_dev;
++		wed->wlan.owns_ap = mt7915_wed_owns_ap;
+ 		wed->wlan.bus_type = MTK_WED_BUS_PCIE;
+ 		wed->wlan.base = devm_ioremap(dev->mt76.dev,
+ 					      pci_resource_start(pci_dev, 0),
