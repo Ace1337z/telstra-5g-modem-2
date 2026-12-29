@@ -30,5 +30,8 @@ for f in "$A/conninfra/conninfra.ko" "$A/gps/gps_drv.ko" "$OUTPUT/power/vcn18.ko
  scripts/sign-file sha256 certs/signing_key.pem certs/signing_key.x509 "$f"
 done
 cp "$A"/{gps/gps_drv,conninfra/conninfra}.ko "$OUTPUT/"
+if grep -qx CONFIG_CFG80211_HEADERS=y .config; then
+    bash "$W/../scripts/wifi/build.sh"
+fi
 bash "$W/../scripts/export-openwrt.sh" "$OUTPUT"
 (cd "$OUTPUT" && sha256sum kernel.notes conninfra.ko gps_drv.ko power/vcn18.ko > GNSS-SHA256SUMS)
