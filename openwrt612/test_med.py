@@ -241,6 +241,286 @@ int main(void)
 }
 """)
 
+    def test_modem_restart_rearms_rings(self):
+        delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
+        delta = '--- a/drivers/misc/mediatek/medmcu/' + delta.split('--- a/drivers/misc/mediatek/medmcu/', 1)[1]
+        delta = delta.split('\n--- a/drivers/net/', 1)[0] + '\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'drivers/misc/mediatek/medmcu/transport.c'
+            path.parent.mkdir(parents=True)
+            path.write_text(additions('medmcu/transport.c') + '\n')
+            subprocess.run(['patch', '--batch', '--fuzz=0', '-p1'], cwd=tmp, input=delta,
+                           text=True, check=True, stdout=subprocess.PIPE)
+            src = path.read_text()
+        self.assertEqual(src.count('med_program_rings(ip);'), 2)  # first start and reload
+        code = src[src.index('#define MED_RX_BUFS'):].split('int med_stop(void)', 1)[0]
+        self.run_c(r"""
+#include <assert.h>
+#include <endian.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef uint32_t __le32; typedef u64 dma_addr_t;
+#define __iomem
+#define cpu_to_le32 htole32
+#define le32_to_cpu le32toh
+#define lower_32_bits(x) ((u32)(x))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof(*(a)))
+#define BIT(n) (1u << (n))
+#define wmb()
+#define pr_info(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define memset_io memset
+#define memcpy_toio memcpy
+""" + additions('med_layout.h') + r"""
+struct med_ipi {
+    void *sram, *core1, *loader; u32 info[MED_INFO_WORDS];
+    void *core, *ram, *fe; dma_addr_t *buffers; struct med_init msg; u64 base;
+};
+enum { OFF, BOOTING, READY, RUNNING, STOPPING, HALTED, FAILED };
+static int phase, ready, stuck, starts;
+static u8 fe[0x5000], core[0x100], core1[0x100], sram[0x20000];
+static u32 reg(u8 *b, u32 off) { u32 v; memcpy(&v, b + off, 4); return v; }
+static bool in_fe(void *p) { return (u8 *)p >= fe && (u8 *)p < fe + sizeof(fe); }
+static u32 readl(void *p)
+{
+    u32 v;
+    memcpy(&v, p, 4);
+    /* DMA goes idle once disabled, unless the test keeps it busy. */
+    return p == fe + 0x4204 && stuck ? v | 8 : v;
+}
+static void writel(u32 v, void *p)
+{
+    if (in_fe(p))
+        assert(reg(core, 4) == 1 && reg(core1, 4) == 1); /* both cores in reset */
+    /* The frame engine moves its own index back only on a reset request. */
+    if (p == fe + 0x4208) {
+        if (v & BIT(0)) memset(fe + 0x400c, 0, 4);
+        if (v & BIT(16)) memset(fe + 0x410c, 0, 4);
+    }
+    if (p == fe + 0x4608 && (v & BIT(16))) memset(fe + 0x450c, 0, 4);
+    if (p == core) starts++;
+    memcpy(p, &v, 4);
+}
+static u8 readb(void *p) { return *(u8 *)p; }
+static void writeb(u8 v, void *p) { *(u8 *)p = v; }
+#define readl_poll_timeout(addr, v, ok, ...) ((v) = readl(addr), (ok) ? 0 : -ETIMEDOUT)
+#define reinit_completion(p) (*(p) = 0)
+static int atomic_cmpxchg(int *p, int old, int new) { int v = *p; if (v == old) *p = new; return v; }
+static int med_wait_ready(void) { phase = READY; return 0; }
+""" + code + r"""
+int main(void)
+{
+    static u8 loader[64];
+    struct med_ipi ip = { .sram = sram, .core = core, .core1 = core1, .loader = loader,
+                          .fe = fe, .base = 0x6f000000 };
+    u32 busy = 0x1d49, off = med_sizes[MED_LOG], rx = off + med_sizes[MED_TX];
+    ip.ram = malloc(0x328700);
+    ip.buffers = calloc(4200, sizeof(dma_addr_t));
+    ip.info[1] = sizeof(loader);
+    assert(!med_build_init(ip.base, 0x328700, &ip.msg));
+    for (int i = 0; i < 4200; i++) ip.buffers[i] = 0x80000000u + 2048 * i;
+    for (int halted = 0; halted < 2; halted++) { /* with and without a halt report */
+        memset(ip.ram, 0xa5, 0x328700);
+        memset(core, 0, sizeof(core)); memset(core1, 0, sizeof(core1));
+        if (halted) core[0x70] = core1[0x70] = 2;
+        for (int r = 0x4008; r <= 0x400c; r += 4) memcpy(fe + r, &busy, 4);
+        memcpy(fe + 0x410c, &busy, 4); memcpy(fe + 0x450c, &busy, 4);
+        phase = HALTED; starts = 0;
+        assert(!med_reload(&ip) && phase == READY && starts == 1);
+        assert(!reg(fe, 0x4008) && !reg(fe, 0x400c) && !reg(fe, 0x410c) && !reg(fe, 0x450c));
+        assert(reg(fe, 0x4000) == ip.base + off && reg(fe, 0x4100) == ip.base + rx);
+        assert(reg(fe, 0x4204) == 0x10404825 && reg(fe, 0x4604) == 0x40002004);
+        for (int i = 0; i < 4200; i++) assert(reg(ip.ram, rx + 32 * i) == ip.buffers[i]);
+        for (int i = 0; i < 12150; i++) assert(reg(ip.ram, off + 32 * i + 4) == 0xc0000000);
+        /* DPMAIF owns these rings and the log is not a ring. */
+        assert(reg(ip.ram, 0) == 0xa5a5a5a5 && reg(ip.ram, 0x328700 - 4) == 0xa5a5a5a5);
+    }
+    stuck = 1; phase = HALTED; starts = 0;
+    assert(med_reload(&ip) == -EBUSY && !starts); /* never start MED on live rings */
+}
+""")
+
+    def test_no_lost_receive_request(self):
+        delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
+        hif = delta.split('/ccci_hif_dpmaif.c\n@@', 1)[1].split('\n--- ', 1)[0]
+        now = [h.split('\n', 1)[1] for h in hif.split('\n@@')]
+        now = ['\n'.join(l[1:] for l in h.splitlines() if l[:1] in ('+', ' ')) for h in now]
+        request = now[0][now[0].index('\tif (atomic_xchg('):now[0].index('\t/*to-do, hold wake lock*/')]
+        done = now[1][now[1].index('static void dpmaif_ipi_done('):now[1].index('\n}\n') + 3]
+        start = now[4][now[4].index('\tatomic_set('):now[4].index('#endif\n\tdpmaif_ctrl->dpmaif_state')]
+        self.run_c("""
+#include <assert.h>
+#define HIFDPMAIF_STATE_PWRON 1
+#define smp_mb() tick()
+#define atomic_read(p) (tick(), *(p))
+#define atomic_set(p, v) (tick(), *(p) = (v))
+#define tasklet_hi_schedule(p) (++*(p))
+struct dpmaif_rx_queue { int ipi_processing, should_ipi_re_process, dpmaif_rxq0_task; };
+static struct ctrl { int dpmaif_state; struct dpmaif_rx_queue rxq[1]; } c, *dpmaif_ctrl = &c;
+static int step, at, packets, busy;
+static void request(void);
+/* A request can interrupt the consumer before any of its memory accesses. */
+static void tick(void)
+{
+    if (!busy && step++ == at) { busy = 1; packets++; request(); busy = 0; }
+}
+static int atomic_xchg(int *p, int v) { int old; tick(); old = *p; *p = v; return old; }
+static void request(void)
+{
+""" + request + """
+    tasklet_hi_schedule(&dpmaif_ctrl->rxq[0].dpmaif_rxq0_task);
+}
+""" + done + """
+static void consume(struct dpmaif_rx_queue *rxq)
+{
+    packets = 0;
+    if (atomic_read(&rxq->should_ipi_re_process) != 0) {
+        atomic_set(&rxq->should_ipi_re_process, 0);
+        tasklet_hi_schedule(&rxq->dpmaif_rxq0_task);
+    } else {
+        dpmaif_ipi_done(rxq);
+    }
+}
+int main(void)
+{
+    struct dpmaif_rx_queue *q = &c.rxq[0];
+    c.dpmaif_state = HIFDPMAIF_STATE_PWRON;
+    for (at = 0; at < 12; at++) {
+        *q = (struct dpmaif_rx_queue){0};
+        step = -1000; packets = 1; request(); step = 0;
+        for (int i = 0; i < 8 && q->dpmaif_rxq0_task; i++) { q->dpmaif_rxq0_task--; consume(q); }
+        assert(!packets && !q->dpmaif_rxq0_task && !q->ipi_processing);
+    }
+    /* A stop left the flags set. The next start has to accept requests. */
+    step = -1000;
+    q->ipi_processing = q->should_ipi_re_process = 1; q->dpmaif_rxq0_task = 0;
+""" + start + """
+    request();
+    assert(q->dpmaif_rxq0_task == 1);
+}
+""")
+
+    def test_wifi_receive_accepts_hardware_gaps(self):
+        delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
+        body = delta.split('/agg-rx.c\n@@', 1)[1].split('\n--- ', 1)[0]
+        body = '\n'.join(l[1:] for l in body.splitlines() if l.startswith('+'))
+        self.run_c("""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int32_t s32;
+#define HZ 100
+#define BIT(n) (1U << (n))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof(*(a)))
+#define IEEE80211_QOS_CTL_TID_MASK 15
+#define IEEE80211_QOS_CTL_ACK_POLICY_MASK 0x60
+#define IEEE80211_QOS_CTL_ACK_POLICY_NOACK 0x20
+#define RX_FLAG_DUP_VALIDATED 1
+#define time_after32(a, b) ((s32)((b) - (a)) < 0)
+#define rcu_dereference(p) (p)
+#define spin_lock_bh(p)
+#define spin_unlock_bh(p)
+#define wcid_to_sta(w) (w)
+struct mt76_rx_tid { int lock; bool stopped; struct { u16 sn; u32 time; } seen[64]; };
+struct mt76_wcid { struct mt76_rx_tid *aggr[16]; };
+struct mt76_rx_status { struct mt76_wcid *wcid; u8 qos_ctl; bool aggr; u32 flag; u16 seqno; };
+struct sk_buff { _Alignas(8) char cb[64]; };
+struct sk_buff_head { int n; };
+static u32 jiffies = -50; /* wraps during the test, as after boot */
+static int dropped;
+#define dev_kfree_skb(s) (dropped++)
+#define __skb_queue_tail(q, s) ((q)->n++)
+""" + body + """
+static struct mt76_rx_tid tid;
+static struct mt76_wcid wcid = { .aggr = { &tid } };
+static struct sk_buff_head q;
+static bool rx(u16 sn)
+{
+    struct sk_buff skb;
+    int n = q.n;
+    *(struct mt76_rx_status *)skb.cb =
+        (struct mt76_rx_status){ .wcid = &wcid, .aggr = true, .seqno = sn & 4095 };
+    mt76_rx_aggr_dedup(&skb, &q);
+    return q.n > n;
+}
+int main(void)
+{
+    assert(rx(0) && !rx(0));                /* the first number, then its retry */
+    assert(rx(1) && rx(2) && !rx(1));       /* a retry after a newer frame */
+    assert(rx(90) && rx(3000) && rx(2100)); /* the hardware took the rest */
+    jiffies += 6;
+    for (u32 sn = 0; sn < 40000; sn += 37) { /* wraps, two frames a tick */
+        jiffies += (sn / 37) & 1;
+        assert(rx(sn));
+        assert(!rx(sn));
+    }
+    jiffies += 6;
+    assert(rx(39997));                      /* an old number is a new frame */
+    tid.stopped = true;
+    assert(rx(7) && rx(7));                 /* no session, no check */
+}
+""")
+
+    def test_ports_closed_keep_engines(self):
+        delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
+        claim, first = ['\n'.join(l[1:] for l in delta.split('/' + name + '\n@@', 1)[1].split('\n--- ', 1)[0]
+                                  .splitlines() if l.startswith('+')) for name in
+                        ('mtk_ppe_offload.c', 'mtk_eth_soc.c')]
+        self.run_c("""
+#include <stdbool.h>
+#include <assert.h>
+struct mtk_eth { bool med_owns_dma; int dma_refcnt; };
+#define refcount_read(p) (*(p))
+#define refcount_inc(p) (++*(p))
+#define refcount_set(p, v) (*(p) = (v))
+#define refcount_dec_and_test(p) (!--*(p))
+static int engines;
+static void claim(struct mtk_eth *eth)
+{
+    eth->med_owns_dma = true;
+""" + claim + """
+}
+static void port_open(struct mtk_eth *eth)
+{
+    if (refcount_read(&eth->dma_refcnt)) {
+        refcount_inc(&eth->dma_refcnt);
+        return;
+    }
+    engines++;
+""" + first + """
+}
+static void port_stop(struct mtk_eth *eth)
+{
+    if (refcount_dec_and_test(&eth->dma_refcnt))
+        engines--;
+}
+int main(void)
+{
+    for (int before = 0; before <= 2; before++) { /* ports open when MED claims */
+        struct mtk_eth eth = {0};
+        engines = 0;
+        for (int i = 0; i < before; i++) port_open(&eth);
+        claim(&eth);
+        for (int i = before; i < 2; i++) port_open(&eth);
+        for (int round = 0; round < 3; round++) {
+            port_stop(&eth); port_stop(&eth);
+            assert(engines == 1 && eth.dma_refcnt == 1);
+            port_open(&eth); port_open(&eth);
+            assert(engines == 1 && eth.dma_refcnt == 3);
+        }
+    }
+    struct mtk_eth plain = {0}; /* without MED the last port still stops them */
+    engines = 0;
+    port_open(&plain); port_open(&plain); port_stop(&plain); port_stop(&plain);
+    assert(!engines && !plain.dma_refcnt);
+}
+""")
+
     def test_fe_handoff(self):
         func = 'static int med_prepare_fe'
         code = func + additions('mtk_ppe_offload.c').split(func, 1)[1].split('\n}', 1)[0] + '\n}'
