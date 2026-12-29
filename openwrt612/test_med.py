@@ -428,7 +428,7 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int32_t 
 #define wcid_to_sta(w) (w)
 struct mt76_rx_tid { int lock; bool stopped; struct { u16 sn; u32 time; } seen[64]; };
 struct mt76_wcid { struct mt76_rx_tid *aggr[16]; };
-struct mt76_rx_status { struct mt76_wcid *wcid; u8 qos_ctl; bool aggr; u32 flag; u16 seqno; };
+struct mt76_rx_status { struct mt76_wcid *wcid; u8 qos_ctl; bool aggr, retry; u32 flag; u16 seqno; };
 struct sk_buff { _Alignas(8) char cb[64]; };
 struct sk_buff_head { int n; };
 static u32 jiffies = -50; /* wraps during the test, as after boot */
@@ -439,30 +439,37 @@ static int dropped;
 static struct mt76_rx_tid tid;
 static struct mt76_wcid wcid = { .aggr = { &tid } };
 static struct sk_buff_head q;
-static bool rx(u16 sn)
+static bool frame(u16 sn, bool retry)
 {
     struct sk_buff skb;
     int n = q.n;
     *(struct mt76_rx_status *)skb.cb =
-        (struct mt76_rx_status){ .wcid = &wcid, .aggr = true, .seqno = sn & 4095 };
+        (struct mt76_rx_status){ .wcid = &wcid, .aggr = true, .retry = retry, .seqno = sn & 4095 };
     mt76_rx_aggr_dedup(&skb, &q);
     return q.n > n;
 }
+#define rx(sn) frame(sn, false)
+#define again(sn) frame(sn, true)
 int main(void)
 {
-    assert(rx(0) && !rx(0));                /* the first number, then its retry */
-    assert(rx(1) && rx(2) && !rx(1));       /* a retry after a newer frame */
+    assert(rx(0) && !again(0));             /* the first number, then its retry */
+    assert(rx(1) && rx(2) && !again(1));    /* a retry after a newer frame */
+    assert(rx(2 + 4096));                   /* all numbers in between went past the host */
     assert(rx(90) && rx(3000) && rx(2100)); /* the hardware took the rest */
     jiffies += 6;
     for (u32 sn = 0; sn < 40000; sn += 37) { /* wraps, two frames a tick */
         jiffies += (sn / 37) & 1;
         assert(rx(sn));
-        assert(!rx(sn));
+        assert(!again(sn));
     }
     jiffies += 6;
-    assert(rx(39997));                      /* an old number is a new frame */
+    assert(again(39997));                   /* an old number is a new frame */
+    jiffies += 5;
+    assert(!again(39997));
+    jiffies += 1;
+    assert(again(39997));                   /* a dropped retry does not extend the time */
     tid.stopped = true;
-    assert(rx(7) && rx(7));                 /* no session, no check */
+    assert(rx(7) && again(7));              /* no session, no check */
 }
 """)
 

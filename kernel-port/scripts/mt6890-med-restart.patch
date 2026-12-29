@@ -313,7 +313,7 @@
  
 --- a/drivers/net/wireless/mediatek/mt76/agg-rx.c
 +++ b/drivers/net/wireless/mediatek/mt76/agg-rx.c
-@@ -239,6 +239,51 @@
+@@ -239,6 +239,54 @@
  	spin_unlock_bh(&tid->lock);
  }
  
@@ -321,7 +321,8 @@
 + * leaves in the sequence numbers are not losses: waiting for them delays every
 + * frame, and once more than half of the number space went past the host, the
 + * reorder window would drop all that follow. WO has already put the frames in
-+ * order, so only drop a retry that was passed up a moment ago.
++ * order, so only drop a retry that was passed up a moment ago. The numbers can
++ * wrap unseen within that time, so a match without the Retry bit is a new frame.
 + */
 +void mt76_rx_aggr_dedup(struct sk_buff *skb, struct sk_buff_head *frames)
 +{
@@ -348,10 +349,12 @@
 +	i = status->seqno % ARRAY_SIZE(tid->seen);
 +	spin_lock_bh(&tid->lock);
 +	if (!tid->stopped) {
-+		dup = tid->seen[i].sn == sn &&
++		dup = status->retry && tid->seen[i].sn == sn &&
 +		      !time_after32(now, tid->seen[i].time + HZ / 20);
-+		tid->seen[i].sn = sn;
-+		tid->seen[i].time = now;
++		if (!dup) {
++			tid->seen[i].sn = sn;
++			tid->seen[i].time = now;
++		}
 +	}
 +	spin_unlock_bh(&tid->lock);
 +
@@ -392,7 +395,15 @@
  	u16 id;
  	u16 head;
  	u16 size;
-@@ -1511,6 +1517,7 @@
+@@ -674,6 +680,7 @@
+ 
+ 	u8 phy_idx:2;
+ 	u8 aggr:1;
++	u8 retry:1;
+ 	u8 qos_ctl;
+ 	u16 seqno;
+ 
+@@ -1511,6 +1518,7 @@
  void mt76_rx_poll_complete(struct mt76_dev *dev, enum mt76_rxq_id q,
  			   struct napi_struct *napi);
  void mt76_rx_aggr_reorder(struct sk_buff *skb, struct sk_buff_head *frames);
@@ -400,3 +411,13 @@
  void mt76_testmode_tx_pending(struct mt76_phy *phy);
  void mt76_queue_tx_complete(struct mt76_dev *dev, struct mt76_queue *q,
  			    struct mt76_queue_entry *e);
+--- a/drivers/net/wireless/mediatek/mt76/mt7915/mac.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7915/mac.c
+@@ -544,6 +544,7 @@
+ 
+ 	status->aggr = unicast &&
+ 		       !ieee80211_is_qos_nullfunc(fc);
++	status->retry = ieee80211_has_retry(fc);
+ 	status->qos_ctl = qos_ctl;
+ 	status->seqno = IEEE80211_SEQ_TO_SN(seq_ctrl);
+ 
