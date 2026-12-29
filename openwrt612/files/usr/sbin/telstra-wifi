@@ -56,6 +56,44 @@ if [ -n "$mac5" ] && [ -n "$mac2" ] && [ "$mac5" != "$mac2" ]; then
 		{ log "Wi-Fi not started: failed to update RAM EEPROM addresses"; exit 0; }
 fi
 printf %s $F > /sys/module/firmware_class/parameters/path
+# MT7915 shares the channel between interfaces. Read the saved configuration
+# before registering the radios. Keep standalone stations and 160 MHz APs intact.
+use_sta_he80() (
+	[ -r /lib/functions.sh ] || exit 1
+	. /lib/functions.sh
+	config_load wireless || exit 1
+	mixed=0
+
+	check_iface() {
+		local dev disabled mode
+		config_get dev "$1" device
+		[ "$dev" = "$2" ] || return 0
+		config_get_bool disabled "$1" disabled 0
+		[ "$disabled" = 0 ] || return 0
+		config_get mode "$1" mode
+		case "$mode" in
+			ap) ap=1 ;;
+			sta) sta=1 ;;
+		esac
+	}
+
+	check_radio() {
+		local disabled band width enabled ap=0 sta=0
+		config_get_bool disabled "$1" disabled 0
+		config_get band "$1" band
+		config_get width "$1" htmode
+		config_get_bool enabled "$1" sta_he80 0
+		case "$disabled:$band:$width:$enabled" in
+			0:5g:HE80:1|0:5g:VHT80:1) ;;
+			*) return 0 ;;
+		esac
+		config_foreach check_iface wifi-iface "$1"
+		if [ "$ap:$sta" = 1:1 ]; then mixed=1; fi
+	}
+
+	config_foreach check_radio wifi-device
+	[ "$mixed" = 1 ]
+)
 wed=0
 rx=0
 if [ -f /etc/telstra-wed-rx-once ] && rm /etc/telstra-wed-rx-once; then
@@ -85,6 +123,14 @@ for m in mt76 mt76-connac-lib mt7915e; do
 	grep -q "^$(echo $m | tr - _) " /proc/modules && continue
 	set --
 	[ "$m" != mt7915e ] || set -- "wed_enable=$wed"
+	if [ "$m" = mt7915e ] && use_sta_he80; then
+		# Older release modules can still be paired with this rootfs.
+		# OpenWrt modinfo looks up the installed basename, even for an absolute path.
+		if tr '\000' '\n' < "$K/$m.ko" | grep -qx 'parmtype=sta_he80:bool'; then
+			set -- "$@" sta_he80=1
+			log "Limiting the 5 GHz HE station to 80 MHz for concurrent AP use"
+		fi
+	fi
 	insmod "$K/$m.ko" "$@" || log "$m not loaded"
 done
 log "radios: $(ls /sys/class/ieee80211 2>/dev/null | tr '\n' ' ')"

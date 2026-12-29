@@ -82,10 +82,11 @@ log() { :; }
 
     def test_loader(self):
         wifi = (HERE / 'files/usr/sbin/telstra-wifi').read_text()
-        body = wifi[wifi.index('wed=0'):wifi.index('log "radios:')]
+        body = wifi[wifi.index('use_sta_he80()'):wifi.index('log "radios:')]
         with tempfile.TemporaryDirectory() as work:
             marker = Path(work) / 'telstra-wed-once'
             body = body.replace('/etc/', work + '/').replace('/sys/', work + '/sys/')
+            body = body.replace('/lib/functions.sh', work + '/functions.sh')
             shell = """
 uci() { [ "$3" != network.globals.wed ] || echo "$setting"; }
 sync() { :; }

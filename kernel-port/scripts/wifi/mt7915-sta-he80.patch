@@ -1,0 +1,36 @@
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -12,6 +12,10 @@
+ #include "coredump.h"
+ #include "eeprom.h"
+ 
++static bool sta_he80;
++module_param(sta_he80, bool, 0444);
++MODULE_PARM_DESC(sta_he80, "Limit MT7915 5 GHz HE station capability to 80 MHz");
++
+ static const struct ieee80211_iface_limit if_limits[] = {
+ 	{
+ 		.max = 1,
+@@ -1143,6 +1147,22 @@
+ 
+ 		mt7915_set_stream_he_txbf_caps(phy, he_cap, i);
+ 
++		/* A 160 MHz uplink halves the available chains even for a
++		 * concurrent 80 MHz AP. Only restrict the managed HE role.
++		 */
++		if (sta_he80 && is_mt7915(&dev->mt76) &&
++		    band == NL80211_BAND_5GHZ && i == NL80211_IFTYPE_STATION) {
++			u8 *cap = he_cap_elem->phy_cap_info;
++
++			cap[0] &= ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G;
++			cap[4] &= ~IEEE80211_HE_PHY_CAP4_BEAMFORMEE_MAX_STS_ABOVE_80MHZ_MASK;
++			cap[5] &= ~IEEE80211_HE_PHY_CAP5_BEAMFORMEE_NUM_SND_DIM_ABOVE_80MHZ_MASK;
++			cap[8] &= ~(IEEE80211_HE_PHY_CAP8_20MHZ_IN_160MHZ_HE_PPDU |
++				    IEEE80211_HE_PHY_CAP8_80MHZ_IN_160MHZ_HE_PPDU);
++			he_mcs->rx_mcs_160 = cpu_to_le16(0xffff);
++			he_mcs->tx_mcs_160 = cpu_to_le16(0xffff);
++		}
++
+ 		memset(he_cap->ppe_thres, 0, sizeof(he_cap->ppe_thres));
+ 		if (he_cap_elem->phy_cap_info[6] &
+ 		    IEEE80211_HE_PHY_CAP6_PPE_THRESHOLD_PRESENT) {
