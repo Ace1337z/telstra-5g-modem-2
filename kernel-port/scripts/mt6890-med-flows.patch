@@ -62,3 +62,86 @@
  	mutex_unlock(&med_lock);
  }
  #endif
+--- a/drivers/misc/mediatek/ccmni/ccmni.c
++++ b/drivers/misc/mediatek/ccmni/ccmni.c
+@@ -721,6 +721,7 @@
+ 
+ #ifdef CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT
+ #include <linux/mt6890_med.h>
++#include <linux/rtnetlink.h>
+ 
+ /* ndo_open and ndo_stop run under RTNL. PPE1 matches only the IPv4
+  * tuple, without a PDN discriminator. Fall back while calls overlap.
+@@ -1478,6 +1479,7 @@
+ 	struct ccmni_instance *ccmni;
+ 	struct net_device *dev;
+ 	char buf[4];
++	unsigned long channels = 0;
+ 	int i, j;
+ 	bool val;
+ 
+@@ -1489,9 +1491,15 @@
+ 	if (kstrtobool(buf, &val))
+ 		return -EINVAL;
+ 
++	rtnl_lock();
+ 	if (val == br_mode)
+-		return count;
+-
++		goto out;
++
++	/* Stop accepting flows before changing any channel type. Opening and
++	 * closing devices also changes med_channels under RTNL.
++	 */
++	WRITE_ONCE(med_channels, 0);
++	med_flush_flows();
+ 	br_mode = val;
+ 	CCMNI_INF_MSG(0, "%s: ccmni bridge mode:%d\n", __func__, br_mode);
+ 
+@@ -1500,7 +1508,11 @@
+ 		if (!ctlb)
+ 			continue;
+ 		for (j = 0; j < ctlb->ccci_ops->ccmni_num; j++) {
++			int channel;
++
+ 			ccmni = ctlb->ccmni_inst[j];
++			if (!ccmni || !ccmni->dev)
++				continue;
+ 			dev = ccmni->dev;
+ 			if (br_mode) {
+ 				dev->header_ops = &eth_header_ops;
+@@ -1513,8 +1525,15 @@
+ 				dev->type = ARPHRD_RAWIP;	/* meteor2: mainline IPv6 autoconf knows RAWIP, not the vendor's PUREIP */
+ 				dev->needed_headroom = 0;
+ 			}
+-		}
+-	}
++			channel = med_channel(dev);
++			if (channel >= 0 && netif_running(dev))
++				channels |= BIT(channel);
++		}
++	}
++	/* Publish all live raw-IP channels in a single update. */
++	WRITE_ONCE(med_channels, channels);
++out:
++	rtnl_unlock();
+ 	return count;
+ }
+ 
+--- a/drivers/net/ethernet/mediatek/mtk_ppe_offload.c
++++ b/drivers/net/ethernet/mediatek/mtk_ppe_offload.c
+@@ -952,7 +952,13 @@
+ 	struct mtk_eth *eth;
+ 	int err = -EOPNOTSUPP;
+ 
+-	if (type != TC_SETUP_FT || med_channel(dev) < 0)
++	/* A flow block bound in raw-IP mode can be removed after the
++	 * channel has switched to Ethernet. Only new binds require raw IP.
++	 */
++	if (type != TC_SETUP_FT || !data)
++		return err;
++	if (((struct flow_block_offload *)data)->command != FLOW_BLOCK_UNBIND &&
++	    med_channel(dev) < 0)
+ 		return err;
+ 	mutex_lock(&med_lock);
+ 	eth = rcu_dereference_protected(med_eth, lockdep_is_held(&med_lock));
