@@ -87,6 +87,10 @@ printf "config dropbear main\n\toption enable '1'\n\toption PasswordAuth 'on'\n\
 # procd kept the old process, bound to the bridge that is gone, and every new
 # login was refused. Let procd watch the device, as dnsmasq does.
 ssh_init="$R/etc/init.d/dropbear"
+if grep -q 'procd_set_param netdev' "$ssh_init"; then
+    echo "unexpected dropbear init script" >&2
+    exit 1
+fi
 sed -i '/^[[:space:]]*procd_append_param command -l "${ndev}" -p "${Port}"$/a\
 		procd_set_param netdev "${ndev}"' "$ssh_init"
 [ "$(grep -c 'procd_set_param netdev' "$ssh_init")" = 1 ] || { echo "unexpected dropbear init script" >&2; exit 1; }
