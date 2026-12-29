@@ -42,6 +42,7 @@ test "$(wc -l <patches.list)" = "$(find package/kernel -name '*.patch'| wc -l)"
 wc -l patches.list
 # The 6.12 WED v2 API, per-domain EEPROMs and host RX reorder on MT6890.
 patch --batch --forward --fuzz=0 -p1 -d mt76 < "$here/mt76-meteor2.patch"
+patch --batch --forward --fuzz=0 -p1 -d mt76 < "$here/mt7915-sta-he80.patch"
 # Linux 6.12.122 already disables RX NAPI in mt7915_stop_hardware(). A second
 # napi_disable() never returns, so patch only a driver without it.
 if sed -n '/^static void mt7915_stop_hardware/,/^}/p' mt76/mt7915/init.c | grep napi_disable >/dev/null; then

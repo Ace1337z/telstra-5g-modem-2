@@ -197,6 +197,26 @@ controls. Turn off automatic band steering before manual edits. The add-on:
 `/etc/apk/repositories.d/customfeeds.list`, `/etc/config/5gmodem` and `/etc/5gmodem`, and undo the firewall and
 dnsmasq changes.
 
+### Sharing a 5 GHz radio between an AP and an uplink
+
+The MT7915 can negotiate a 160 MHz uplink while its local AP uses 80 MHz.
+Both interfaces then share a radio running with two spatial streams.
+If downloads on the local AP suffer, put `option sta_he80 '1'` in the
+5 GHz `wifi-device` section of `/etc/config/wireless` and reboot.
+The option is off by default.
+
+At driver load, `telstra-wifi` looks for an enabled AP and station on
+the same enabled 5 GHz radio configured for HE80 or VHT80. Only then
+does it limit the station's HE capabilities to 80 MHz. AP and mesh
+capabilities stay unchanged. This costs the station its 160 MHz HE
+uplink in exchange for keeping the local AP on a four-chain radio.
+It does not set the regulatory domain or restrict legacy VHT associations.
+
+Check `cat /sys/module/mt7915e/parameters/sta_he80` for `Y` and verify
+both channel widths with `iw dev`. Older modules lack this parameter
+and keep the previous behavior. Reboot after changing the option, radio
+width or combination of roles. A normal Wi-Fi reload keeps the module loaded.
+
 ### Flow offloading in LuCI
 
 New kernel builds ship a signed `nft_flow_offload.ko` loaded at boot so the
