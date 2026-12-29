@@ -30,7 +30,8 @@ struct device { void *of_node; };
 struct platform_device { struct device dev; };
 static struct { void *driver_data; } m2_driver;
 static u32 sram[1280], msg[40], irq[7];
-static int ack, writes, fail;
+static int ack, writes, fail, polls, warnings;
+#define pr_err_ratelimited(...) warnings++
 #define cpufreq_get_driver_data() m2_driver.driver_data
 #define num_possible_cpus() 4
 #define devm_kzalloc(dev,n,gfp) ((void *)storage)
@@ -44,7 +45,7 @@ static int ack, writes, fail;
 #define regmap_read(m,r,v) (*(v)=(m)->pll,0)
 #define readl(x) (*(u32 *)(x))
 #define readl_poll_timeout(r,v,cond,...) ((v)=readl(r),(cond)?0:-ETIMEDOUT)
-#define regmap_read_poll_timeout(m,r,v,cond,...) ((v)=(m)->pll,(cond)?0:-ETIMEDOUT)
+#define regmap_read_poll_timeout(m,r,v,cond,...) (polls++,(v)=(m)->pll,(cond)?0:-ETIMEDOUT)
 static uint64_t storage[128];
 static void writel(u32 v,void *addr) {
     writes++;
@@ -74,11 +75,12 @@ int main(void) {
     assert(m2_probe(&p)==-ETIMEDOUT && !sram[0x37c/4]);
     ack=1; irq[4]=8; msg[20]=1;
     assert(m2_probe(&p)==-EIO && irq[4]==8);
-    msg[20]=0; fail=-ENODEV;
+    msg[20]=0; fail=-ENODEV; sram[0x37c/4]=7;
     assert(m2_probe(&p)==-ETIMEDOUT && !m2_driver.driver_data);
+    assert(polls==2 && warnings==1 && sram[0x37c/4]==7);
     pll.pll=0x011204ec;
     assert(m2_probe(&p)==-ENODEV && !m2_driver.driver_data);
-    assert(sram[0x37c/4]==5);
+    assert(polls==4 && warnings==2 && sram[0x37c/4]==7);
     fail=0;
     pll.pll=0x011204ec;
     assert(m2_probe(&p)==0 && sram[0x37c/4]==5);
@@ -87,10 +89,45 @@ int main(void) {
     assert(m2_get(0)==2000000);
     assert(m2_target(&policy,16)==-EINVAL);
     assert(m2_target(&policy,0)==-ETIMEDOUT && sram[0x37c/4]==5);
+    assert(polls==7 && warnings==3);
+    pll.pll=pcw[5];
+    assert(m2_target(&policy,0)==-ETIMEDOUT && polls==9 && warnings==3);
+    sram[0x37c/4]=0xffffffff;
+    assert(m2_target(&policy,0)==-ETIMEDOUT && polls==10 && warnings==4);
+    assert(sram[0x37c/4]==0);
     pll.pll=0x82133b13;
     assert(!m2_target(&policy,0) && m2_get(0)==500000);
     assert(!sram[0x37c/4] && irq[4]==8);
     return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)/'test'
+            subprocess.run(['cc','-O2','-x','c','-','-o',out],input=code,text=True,check=True)
+            subprocess.run([out],check=True)
+
+    def test_vcore_start(self):
+        tree = Path(__file__).resolve().parents[1] / 'kernel-port/backport'
+        src = (tree / 'drivers/soc/mediatek/mtk-dvfsrc-mt6890.c').read_text()
+        body = src[src.index('static int __init mt6890_dvfsrc_start'):src.index('late_initcall_sync(mt6890_dvfsrc_start);')]
+        code = r"""
+#include <assert.h>
+#include <errno.h>
+#define __init
+struct arm_smccc_res { unsigned long a0; };
+static int dvfsrc_inited, result, requests, calls;
+#define arm_smccc_smc(a,b,c,d,e,f,g,h,r) do { calls++; (r)->a0=result; } while (0)
+#define writel(...) requests++
+#define pr_err(...)
+#define pr_info(...)
+""" + body + r"""
+int main(void) {
+    assert(mt6890_dvfsrc_start()==0 && !calls && !requests);
+    dvfsrc_inited=1;
+    result=1;
+    assert(mt6890_dvfsrc_start()==-EIO && calls==1 && !requests);
+    result=0;
+    assert(mt6890_dvfsrc_start()==0 && calls==2 && requests==1);
 }
 """
         with tempfile.TemporaryDirectory() as td:

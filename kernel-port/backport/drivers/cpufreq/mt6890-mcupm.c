@@ -51,20 +51,36 @@ static unsigned int m2_get(unsigned int cpu)
 	return pll_khz(val);
 }
 
+static int m2_set_rate(struct m2_dvfs *d, u32 idx, unsigned int delay_us,
+		       unsigned int timeout_us)
+{
+	u32 val;
+
+	writel(idx, d->sram + DVFS_TARGET);
+	return regmap_read_poll_timeout(d->pll, ARMPLL_PCW, val,
+			pll_khz(val) == d->table[idx].frequency,
+			delay_us, timeout_us);
+}
+
+static void m2_restore(struct m2_dvfs *d, u32 old)
+{
+	/* A firmware sentinel is not a valid OPP index. */
+	if (old >= ARRAY_SIZE(mhz) || m2_set_rate(d, old, 50, 20000))
+		pr_err_ratelimited("mt6890-mcupm: cannot confirm rollback to OPP %u\n", old);
+}
+
 static int m2_target(struct cpufreq_policy *policy, unsigned int idx)
 {
 	struct m2_dvfs *d = policy->driver_data;
-	u32 old, val;
+	u32 old;
 	int ret;
 
 	if (idx >= ARRAY_SIZE(mhz))
 		return -EINVAL;
 	old = readl(d->sram + DVFS_TARGET);
-	writel(idx, d->sram + DVFS_TARGET);
-	ret = regmap_read_poll_timeout(d->pll, ARMPLL_PCW, val,
-			pll_khz(val) == d->table[idx].frequency, 20, 10000);
-	if (ret && old < ARRAY_SIZE(mhz))
-		writel(old, d->sram + DVFS_TARGET);
+	ret = m2_set_rate(d, idx, 20, 10000);
+	if (ret)
+		m2_restore(d, old);
 	return ret;
 }
 
@@ -113,7 +129,7 @@ static int m2_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct m2_dvfs *d;
-	u32 i, val, boot;
+	u32 i, val, boot, old;
 	int ret;
 
 	if (num_possible_cpus() != 4 || m2_driver.driver_data)
@@ -157,16 +173,17 @@ static int m2_probe(struct platform_device *pdev)
 	ret = m2_start(d);
 	if (ret)
 		return dev_err_probe(dev, ret, "MCUPM DVFS init failed\n");
-	writel(boot, d->sram + DVFS_TARGET);
-	ret = regmap_read_poll_timeout(d->pll, ARMPLL_PCW, val,
-			pll_khz(val) == d->table[boot].frequency, 50, 20000);
-	if (ret)
+	old = readl(d->sram + DVFS_TARGET);
+	ret = m2_set_rate(d, boot, 50, 20000);
+	if (ret) {
+		m2_restore(d, old);
 		return dev_err_probe(dev, ret, "cannot confirm initial rate\n");
+	}
 	m2_driver.driver_data = d;
 	ret = cpufreq_register_driver(&m2_driver);
 	if (ret) {
 		m2_driver.driver_data = NULL;
-		writel(boot, d->sram + DVFS_TARGET);
+		m2_restore(d, old);
 		return dev_err_probe(dev, ret, "CPUFreq registration failed\n");
 	}
 	dev_info(dev, "MCUPM CPUFreq active, 500-2000 MHz\n");

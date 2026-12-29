@@ -55,3 +55,20 @@ binding either driver. The receiver service takes and releases the supply on
 demand. For 5gmodem builds that use stat for GPS timestamps, apply
 integrations/5gmodem/gps-mtime.patch in the application's script directory
 if the firmware only provides the BusyBox date applet.
+
+### Checking startup
+
+After bootguard confirms the boot, check the platform driver and both nodes.
+
+```sh
+ls -l /sys/bus/platform/devices/18000000.gps/driver /dev/gpsdl0 /dev/gps_emi
+ubus call service list '{"name":"fg360-gnss-driver"}'
+```
+
+The loader is a one-shot service. An exit code of zero means that the
+driver has prepared the devices. The receiver stays off until requested.
+The module can register gpsdl0 before the platform device has probed.
+If gps_emi stays missing and waiting_for_supplier is 1, check the DTB.
+The stock Vcore regulator phandle is local to the stock tree. On this port
+the board DVFSRC driver manages Vcore and exports no regulator for GPS.
+Rebuild the DTB and modules together when upgrading the GNSS option.

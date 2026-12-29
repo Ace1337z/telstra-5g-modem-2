@@ -155,3 +155,24 @@ If a WO does not start or stop, use TX-only mode until a reboot.
  int mtk_wed_wo_init(struct mtk_wed_hw *hw);
  void mtk_wed_wo_deinit(struct mtk_wed_hw *hw);
  int mtk_wed_wo_queue_tx_skb(struct mtk_wed_wo *dev, struct mtk_wed_wo_queue *q,
+--- a/drivers/net/ethernet/mediatek/mtk_wed.c
++++ b/drivers/net/ethernet/mediatek/mtk_wed.c
+@@ -1089 +1089,2 @@ mtk_wed_stop(struct mtk_wed_device *dev)
+-	mtk_wed_dma_disable(dev);
++	WRITE_ONCE(dev->running, false);
++	mtk_wed_dma_disable(dev);
+@@ -2478 +2479,3 @@ mtk_wed_start(struct mtk_wed_device *dev, u32 irq_mask)
+-	if (mtk_wed_get_rx_capa(dev) && mtk_wed_rx_buffer_alloc(dev))
++	/* A failed restart must not leave the previous run visible. */
++	WRITE_ONCE(dev->running, false);
++	if (mtk_wed_get_rx_capa(dev) && mtk_wed_rx_buffer_alloc(dev))
+@@ -2536 +2539 @@ mtk_wed_start(struct mtk_wed_device *dev, u32 irq_mask)
+-	dev->running = true;
++	WRITE_ONCE(dev->running, true);
+--- a/drivers/net/ethernet/mediatek/mtk_wed_mcu.c
++++ b/drivers/net/ethernet/mediatek/mtk_wed_mcu.c
+@@ -475 +475,3 @@
+-MODULE_FIRMWARE(MT7988_FIRMWARE_WO1);
++MODULE_FIRMWARE(MT7988_FIRMWARE_WO1);
++MODULE_FIRMWARE("mediatek/mt6890_wo0.bin");
++MODULE_FIRMWARE("mediatek/mt6890_wo1.bin");

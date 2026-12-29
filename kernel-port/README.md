@@ -206,9 +206,10 @@ default build is unchanged. Check `cat /sys/class/rtc/rtc0/time` and
 date because the hardware weekday was inconsistent on a hw_ver=01 board.
 
 No alarm, PMIC writes or kernel time synchronization are enabled.
-OpenWrt's sysfixtime can still load the clock at startup and attempt a
-write at shutdown. The driver cannot save time. Clock retention without
-external power has not been established.
+This calendar may report its 2010 reset date. The OpenWrt image skips
+hardware time reads and writes in sysfixtime when rtc0 is the MT6330.
+The normal file timestamp fallback and network time sync remain available.
+Manual reads still work. Clock retention without power is unverified.
 
 ### Optional OpenWrt 25.12.7 wireless stack
 
