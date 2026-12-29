@@ -39,6 +39,10 @@ if [ "${PROFILE:-}" = openwrt ]; then
         patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-wo.patch &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-wo-restart.patch &&
         patch --batch --fuzz=0 -p1 < /p/scripts/mt76-rx-amsdu.patch)
+    if [ "${OPENWRT_WIFI:-0}" != 1 ]; then
+        patch --batch --forward --fuzz=0 -p1 -d /k/linux/drivers/net/wireless/mediatek/mt76 \
+            < /p/scripts/wifi/mt7915-stop-rx.patch
+    fi
     if [ "${MT6890_MED:-0}" = 1 ]; then
         (cd /k/linux &&
             patch --batch --fuzz=0 -p1 < /p/scripts/mt6890-med.patch &&

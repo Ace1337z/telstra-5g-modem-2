@@ -42,6 +42,7 @@ test "$(wc -l <patches.list)" = "$(find package/kernel -name '*.patch'| wc -l)"
 wc -l patches.list
 # The 6.12 WED v2 API, per-domain EEPROMs and host RX reorder on MT6890.
 patch --batch --forward --fuzz=0 -p1 -d mt76 < "$here/mt76-meteor2.patch"
+patch --batch --forward --fuzz=0 -p1 -d mt76 < "$here/mt7915-stop-rx.patch"
 patch --batch --forward --fuzz=0 -p6 -d mt76 < "$here/../mt76-rx-amsdu.patch"
 bash "$here/modules.sh" "$kernel" "$work"
 mkdir modules

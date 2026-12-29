@@ -1,0 +1,18 @@
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -649,7 +649,15 @@
+ 
+ void mt7915_dma_cleanup(struct mt7915_dev *dev)
+ {
++	int i;
++
+ 	mt7915_dma_disable(dev, true);
+ 
++	/* The RX page pools still point at these NAPI instances.
++	 * Stop polling before mt76 deletes NAPI and releases the pools.
++	 */
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_disable(&dev->mt76.napi[i]);
++
+ 	mt76_dma_cleanup(&dev->mt76);
+ }
