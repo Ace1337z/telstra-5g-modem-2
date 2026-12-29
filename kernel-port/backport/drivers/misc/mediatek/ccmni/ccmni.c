@@ -107,7 +107,8 @@ static bool ccmni_is_arp_proxy_addr(int md_id, struct net_device *master, __be32
 	struct in_device *in_dev;
 	bool is_reply = false;
 
-	in_dev = __in_dev_get_rtnl(master);
+	/* Caller holds RCU from master lookup through address selection. */
+	in_dev = __in_dev_get_rcu(master);
 	if (!in_dev) {
 		net_err_ratelimited("No inet device\n");
 		return false;
@@ -152,19 +153,6 @@ static int ccmni_handle_arp_request(int md_id, struct net_device *dev,
 	struct ccmni_instance *ccmni = (struct ccmni_instance *)netdev_priv(dev);
 	struct net_device *master;
 
-	if (!rtnl_is_locked()) {
-		if (!rtnl_trylock())
-			goto drop_abnormal_arp;
-		master = netdev_master_upper_dev_get(dev);
-		rtnl_unlock();
-	} else {
-		master = netdev_master_upper_dev_get(dev);
-	}
-	if (!master) {
-		CCMNI_ERR_MSG(md_id, "No master device\n");
-		goto drop_abnormal_arp;
-	}
-
 	request = arp_hdr(skb);
 	if (request->ar_pro != htons(ETH_P_IP) ||
 			request->ar_op != htons(ARPOP_REQUEST) ||
@@ -196,20 +184,25 @@ static int ccmni_handle_arp_request(int md_id, struct net_device *dev,
 	 * Only run ARP reply for gateway or
 	 * nodes are not belonged to the same subnet
 	 */
-	if (!ccmni_is_arp_proxy_addr(md_id, master, dest_ip))
+	rcu_read_lock();
+	master = netdev_master_upper_dev_get_rcu(dev);
+	if (!master || !ccmni_is_arp_proxy_addr(md_id, master, dest_ip)) {
+		rcu_read_unlock();
 		goto drop_ignored_arp;
-	CCMNI_INF_MSG(md_id, "Handle ARP Target:%pI4\n", &dest_ip);
+	}
 
-	// Store the src mac if this arp is not from the bridge
+	/* Store the source MAC if this request is not from the bridge. */
 	if (!ether_addr_equal(src_hw, master->dev_addr))
 		ether_addr_copy(ccmni->idu_mac_addr, src_hw);
+	rcu_read_unlock();
+	CCMNI_INF_MSG(md_id, "Handle ARP Target:%pI4\n", &dest_ip);
 
 	// Ack the REQUEST with the ARP_REPLY
 	reply_skb = netdev_alloc_skb_ip_align(dev, arp_hdr_len(dev));
 	if (!reply_skb)
 		goto drop_abnormal_arp;
 
-	reply = (struct arphdr *)reply_skb->data;
+	reply = skb_put(reply_skb, arp_hdr_len(dev));
 	reply->ar_hrd = htons(ARPHRD_ETHER);
 	reply->ar_pro = htons(ETH_P_IP);
 	reply->ar_hln = ETH_ALEN;
@@ -230,7 +223,6 @@ static int ccmni_handle_arp_request(int md_id, struct net_device *dev,
 	ether_addr_copy(new_eth->h_dest, src_hw);
 	ether_addr_copy(new_eth->h_source, fake_ccmni_mac);
 
-	reply_skb->len = 28;
 
 	skb_set_mac_header(reply_skb, -ETH_HLEN);
 	skb_reset_network_header(reply_skb);
@@ -253,20 +245,9 @@ static bool ccmni_is_odu_v6_addr(struct net_device *dev, struct in6_addr *addr)
 	struct inet6_dev *idev;
 	bool is_match = false;
 
-	if (!rtnl_is_locked()) {
-		if (!rtnl_trylock())
-			return false;
-		master = netdev_master_upper_dev_get(dev);
-		rtnl_unlock();
-	} else {
-		master = netdev_master_upper_dev_get(dev);
-	}
-
-	if (!master)
-		return false;
-
 	rcu_read_lock();
-	idev = __in6_dev_get(master);
+	master = netdev_master_upper_dev_get_rcu(dev);
+	idev = master ? __in6_dev_get(master) : NULL;
 	if (idev != NULL) {
 		struct inet6_ifaddr *ifp;
 
@@ -501,7 +482,7 @@ static inline int ccmni_arp_reply(int md_id, struct net_device *dev,
 		goto alloc_skb_fail;
 	}
 
-	reply = (struct arphdr_in *)new_skb->data;
+	reply = skb_put(new_skb, arp_hdr_len(dev));
 	reply->ar_hrd = htons(ARPHRD_ETHER);
 	reply->ar_pro = htons(ETH_P_IP);
 	reply->ar_hln = ETH_ALEN;
@@ -513,13 +494,12 @@ static inline int ccmni_arp_reply(int md_id, struct net_device *dev,
 	ether_addr_copy(reply->ar_tha, request->ar_sha);
 	memcpy(reply->ar_tip, request->ar_sip, 4);
 
-	new_eth = (struct ethhdr *)(new_skb->data - 14);
+	new_eth = (struct ethhdr *)(new_skb->data - ETH_HLEN);
 	ether_addr_copy(new_eth->h_dest, eth->h_source);
 	ether_addr_copy(new_eth->h_source, reply->ar_sha);
 	new_eth->h_proto = htons(ETH_P_ARP);
 
-	new_skb->len = 28;
-	new_skb->mac_len = 14;
+	new_skb->mac_len = ETH_HLEN;
 	skb_set_mac_header(new_skb, -ETH_HLEN);
 	skb_reset_network_header(new_skb);
 	new_skb->protocol = htons(ETH_P_ARP);
@@ -1510,6 +1490,8 @@ static const struct file_operations ccmni_fops = {
 	.open		= ccmni_proc_open,
 	.write      = ccmni_proc_write,
 	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
 };
 
 static int ccmni_proc_idu_mac_read(struct seq_file *m, void *v)
@@ -1573,6 +1555,8 @@ static const struct file_operations ccmni_idu_fops = {
 	.open		= ccmni_proc_idu_mac_open,
 	.write      = ccmni_proc_idu_mac_write,
 	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
 };
 
 /********************ccmni driver register  ccci function********************/
