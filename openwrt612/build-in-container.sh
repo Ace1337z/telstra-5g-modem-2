@@ -44,6 +44,13 @@ rm -rf $T/tmp/new/var; mkdir -p $T/tmp/new/tmp; ln -s tmp $T/tmp/new/var
 if ! $APK --no-cache add --no-scripts $P > /b/add612.log 2>&1; then grep -vE '^\(' /b/add612.log | head -40; echo "INSTALL FAILED"; exit 1; fi
 tail -1 /b/add612.log
 cp -a $T/tmp/new $N; rm -rf $N/tmp/*
+# Software flow offloading is disabled by default, but if the owner enables
+# it later, never put the raw-IP cellular interface (dynamic ccmni*) or
+# tailscale* into the flowtable.
+fw4_tpl="$N/usr/share/firewall4/templates/ruleset.uc"
+[ -f "$fw4_tpl" ] || { echo "missing firewall4 ruleset template" >&2; exit 1; }
+sed -i 's#^\([[:blank:]]*\)meta l4proto { tcp, udp } flow offload @ft;#\1iifname != "ccmni*" iifname != "tailscale*" oifname != "ccmni*" oifname != "tailscale*" meta l4proto { tcp, udp } flow offload @ft;#' "$fw4_tpl"
+grep -Fq 'iifname != "ccmni*"' "$fw4_tpl" || { echo "firewall4 flow offload rule changed: adapt build-in-container.sh" >&2; exit 1; }
 echo "kernel modules from OpenWrt packages: $(find $N -name '*.ko' | wc -l) (must be 0)"; [ "$(find $N -name '*.ko' | wc -l)" = 0 ]
 echo "regdb (official package): $(ls $N/lib/firmware/regulatory.db* 2>/dev/null | wc -l) files"
 
@@ -138,6 +145,7 @@ grep -Fxq "set wireless.default_radio0.disabled='1'" "$R/tmp/test-wifi" || {
 rm -f "$R/tmp/test-board.json" "$R/tmp/test-radio.uc" "$R/tmp/test-wifi"
 ck "Wi-Fi: signed modules, firmware, regdb, wpad, detection" '[ $(ls $R/lib/modules/*/*.ko | wc -l) = $module_count ] && for ko in $R/lib/modules/*/*.ko; do tail -c 28 "$ko" | grep -q "Module signature appended" || exit 1; done && ls $R/lib/firmware/mediatek/mt7915_wm.bin $R/lib/firmware/regulatory.db > /dev/null && [ -x $R/usr/sbin/wpad ] && [ -d $R/etc/hotplug.d/ieee80211 ]'
 ck "firewall4, ujail, WireGuard, tc" '[ -x $R/sbin/fw4 ] && [ -x $R/usr/sbin/nft ] && [ -x $R/sbin/ujail ] && [ -x $R/usr/bin/wg ] && [ -L $R/sbin/tc ] && [ -x $R/usr/libexec/tc-tiny ]'
+ck "firewall4 flow offload excludes ccmni* and tailscale*" 'grep -Fq '"'"'iifname != "ccmni*" iifname != "tailscale*" oifname != "ccmni*" oifname != "tailscale*" meta l4proto { tcp, udp } flow offload @ft;'"'"' "$R/usr/share/firewall4/templates/ruleset.uc"'
 ln -sf ../init.d/telstra-crashlog "$R/etc/rc.d/K99telstra-crashlog"	# marks a clean shutdown
 ck "crash log starts early and marks clean shutdowns" '[ -L $R/etc/rc.d/S13telstra-crashlog ] && [ -L $R/etc/rc.d/K99telstra-crashlog ] && [ -x $R/etc/init.d/telstra-crashlog ]'
 ck "process details hidden before the network starts" '[ -L $R/etc/rc.d/S11telstra-proc ] && [ -x $R/etc/init.d/telstra-proc ]'
