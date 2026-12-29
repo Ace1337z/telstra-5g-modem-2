@@ -45,13 +45,15 @@ class MedMode(unittest.TestCase):
             'int med_channel(const struct net_device *dev)', 'bool med_channel_active(int channel)',
             'static void med_channel_update(', 'static ssize_t ccmni_proc_write('))
         run_c(r"""
-#define _GNU_SOURCE
 #include <sys/types.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
 #include <assert.h>
+/* Kernel procfs offset type, not provided by musl's sys/types.h. */
+#define loff_t int64_t
 #define __user
 #define MD_SYS1 0
 #define MAX_MD_NUM 1
