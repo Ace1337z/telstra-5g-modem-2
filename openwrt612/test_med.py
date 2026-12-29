@@ -243,6 +243,7 @@ int main(void)
 
     def test_modem_restart_rearms_rings(self):
         delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
+        delta = '--- a/drivers/misc/mediatek/medmcu/' + delta.split('--- a/drivers/misc/mediatek/medmcu/', 1)[1]
         delta = delta.split('\n--- a/drivers/net/', 1)[0] + '\n'
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'drivers/misc/mediatek/medmcu/transport.c'
@@ -340,6 +341,66 @@ int main(void)
     }
     stuck = 1; phase = HALTED; starts = 0;
     assert(med_reload(&ip) == -EBUSY && !starts); /* never start MED on live rings */
+}
+""")
+
+    def test_no_lost_receive_request(self):
+        delta = (SCRIPTS / 'mt6890-med-restart.patch').read_text()
+        hif = delta.split('/ccci_hif_dpmaif.c\n@@', 1)[1].split('\n--- ', 1)[0]
+        now = [h.split('\n', 1)[1] for h in hif.split('\n@@')]
+        now = ['\n'.join(l[1:] for l in h.splitlines() if l[:1] in ('+', ' ')) for h in now]
+        request = now[0][now[0].index('\tif (atomic_xchg('):now[0].index('\t/*to-do, hold wake lock*/')]
+        done = now[1][now[1].index('static void dpmaif_ipi_done('):now[1].index('\n}\n') + 3]
+        start = now[4][now[4].index('\tatomic_set('):now[4].index('#endif\n\tdpmaif_ctrl->dpmaif_state')]
+        self.run_c("""
+#include <assert.h>
+#define HIFDPMAIF_STATE_PWRON 1
+#define smp_mb() tick()
+#define atomic_read(p) (tick(), *(p))
+#define atomic_set(p, v) (tick(), *(p) = (v))
+#define tasklet_hi_schedule(p) (++*(p))
+struct dpmaif_rx_queue { int ipi_processing, should_ipi_re_process, dpmaif_rxq0_task; };
+static struct ctrl { int dpmaif_state; struct dpmaif_rx_queue rxq[1]; } c, *dpmaif_ctrl = &c;
+static int step, at, packets, busy;
+static void request(void);
+/* A request can interrupt the consumer before any of its memory accesses. */
+static void tick(void)
+{
+    if (!busy && step++ == at) { busy = 1; packets++; request(); busy = 0; }
+}
+static int atomic_xchg(int *p, int v) { int old; tick(); old = *p; *p = v; return old; }
+static void request(void)
+{
+""" + request + """
+    tasklet_hi_schedule(&dpmaif_ctrl->rxq[0].dpmaif_rxq0_task);
+}
+""" + done + """
+static void consume(struct dpmaif_rx_queue *rxq)
+{
+    packets = 0;
+    if (atomic_read(&rxq->should_ipi_re_process) != 0) {
+        atomic_set(&rxq->should_ipi_re_process, 0);
+        tasklet_hi_schedule(&rxq->dpmaif_rxq0_task);
+    } else {
+        dpmaif_ipi_done(rxq);
+    }
+}
+int main(void)
+{
+    struct dpmaif_rx_queue *q = &c.rxq[0];
+    c.dpmaif_state = HIFDPMAIF_STATE_PWRON;
+    for (at = 0; at < 12; at++) {
+        *q = (struct dpmaif_rx_queue){0};
+        step = -1000; packets = 1; request(); step = 0;
+        for (int i = 0; i < 8 && q->dpmaif_rxq0_task; i++) { q->dpmaif_rxq0_task--; consume(q); }
+        assert(!packets && !q->dpmaif_rxq0_task && !q->ipi_processing);
+    }
+    /* A stop left the flags set. The next start has to accept requests. */
+    step = -1000;
+    q->ipi_processing = q->should_ipi_re_process = 1; q->dpmaif_rxq0_task = 0;
+""" + start + """
+    request();
+    assert(q->dpmaif_rxq0_task == 1);
 }
 """)
 

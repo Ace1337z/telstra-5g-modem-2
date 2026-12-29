@@ -1,3 +1,88 @@
+--- a/drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c
++++ b/drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c
+@@ -2765,19 +2765,18 @@
+ 	/* debug information colloect */
+ 	dpmaif_ctrl->traffic_info.latest_q_rx_isr_time[0] = local_clock();
+ 
+-	if (atomic_read(&dpmaif_ctrl->rxq[0].ipi_processing) != 0) {
++	if (atomic_xchg(&dpmaif_ctrl->rxq[0].ipi_processing, 1) != 0) {
+ 		atomic_set(&dpmaif_ctrl->rxq[0].should_ipi_re_process, 1);
+-		smp_mb(); /* for cpu exec. */
++		smp_mb(); /* pairs with dpmaif_ipi_done() */
+ #ifdef DPMAIF_DEBUG_LOG
+ 		CCCI_HISTORY_TAG_LOG(-1, TAG,
+ 			"ipi_rx return, busy");
+ #endif
+-		return;
++		/* The consumer may have finished since the first check. */
++		if (atomic_xchg(&dpmaif_ctrl->rxq[0].ipi_processing, 1) != 0)
++			return;
+ 	}
+ 
+-	atomic_set(&dpmaif_ctrl->rxq[0].ipi_processing, 1);
+-	smp_mb(); /* for cpu exec. */
+-
+ 	/*to-do, hold wake lock*/
+ 	__pm_stay_awake(dpmaif_ctrl->rx_wakelock);
+ 
+@@ -2857,6 +2856,23 @@
+ #endif
+ #endif
+ 
++#if defined(_DPMAIF_MED_SUPPORT_)
++/* MED does not repeat a request. Look again after dropping the busy flag, or
++ * one that arrived in between is lost.
++ */
++static void dpmaif_ipi_done(struct dpmaif_rx_queue *rxq)
++{
++	atomic_set(&rxq->ipi_processing, 0);
++	smp_mb(); /* pairs with dpmaif_ipi_rx_request() */
++	if (atomic_read(&rxq->should_ipi_re_process) != 0 &&
++	    dpmaif_ctrl->dpmaif_state == HIFDPMAIF_STATE_PWRON &&
++	    atomic_xchg(&rxq->ipi_processing, 1) == 0) {
++		atomic_set(&rxq->should_ipi_re_process, 0);
++		tasklet_hi_schedule(&rxq->dpmaif_rxq0_task);
++	}
++}
++#endif
++
+ static void dpmaif_rxq0_work(struct work_struct *work)
+ {
+ 	struct dpmaif_rx_queue *rxq =
+@@ -2903,8 +2919,7 @@
+ 			CCCI_HISTORY_TAG_LOG(-1, TAG, "ipi_re_process\n");
+ #endif
+ 		} else {
+-			atomic_set(&rxq->ipi_processing, 0);
+-			smp_mb(); /* for cpu exec. */
++			dpmaif_ipi_done(rxq);
+ 		}
+ 
+ 		/*to-do release wake lock*/
+@@ -2962,8 +2977,7 @@
+ 			CCCI_HISTORY_TAG_LOG(-1, TAG, "ipi_re_process\n");
+ #endif
+ 		} else {
+-			atomic_set(&rxq->ipi_processing, 0);
+-			smp_mb(); /* for cpu exec. */
++			dpmaif_ipi_done(rxq);
+ 		}
+ 
+ #ifdef DPMAIF_DEBUG_LOG
+@@ -4539,6 +4553,13 @@
+ 			jiffies + DPMAIF_TRAFFIC_MONITOR_INTERVAL * HZ);
+ #endif
+ 	dpmaif_enable_irq(dpmaif_ctrl);
++#if defined(_DPMAIF_MED_SUPPORT_) && defined(CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT)
++	/* A stop during receive leaves the request marked busy. Every later one
++	 * would be ignored. MED sends none before med_start().
++	 */
++	atomic_set(&dpmaif_ctrl->rxq[0].should_ipi_re_process, 0);
++	atomic_set(&dpmaif_ctrl->rxq[0].ipi_processing, 0);
++#endif
+ 	dpmaif_ctrl->dpmaif_state = HIFDPMAIF_STATE_PWRON;
+ 
+ #if defined(_DPMAIF_MED_SUPPORT_) && defined(CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT)
 --- a/drivers/misc/mediatek/medmcu/transport.c
 +++ b/drivers/misc/mediatek/medmcu/transport.c
 @@ -19,7 +19,8 @@
