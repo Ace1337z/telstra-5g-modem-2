@@ -158,8 +158,7 @@
  		.sta_mask = BIT(0),
 --- a/drivers/misc/mediatek/Makefile
 +++ b/drivers/misc/mediatek/Makefile
-@@ -14,3 +14,4 @@
+@@ -14,2 +14,3 @@
  obj-$(CONFIG_MTK_CCCI_DEVICES)	+= ccci_util/
- obj-$(CONFIG_MTK_NET_CCMNI)	+= ccmni/
- obj-$(CONFIG_MTK_ECCCI_DRIVER)	+= eccci/
 +obj-y += fg360-gnss/
+ obj-$(CONFIG_MTK_NET_CCMNI)	+= ccmni/
