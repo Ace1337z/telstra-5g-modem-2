@@ -69,6 +69,14 @@ cp -a $S/root/. $R/; (cd $S/root && find . -type f) | while read -r f; do chown 
 for s in 05telstra-data 06telstra-wifi 11telstra-proc 13telstra-crashlog 20telstra-antenna 21telstra-modem 96telstra-leds 98telstra-tune 99telstra-bandsteer; do ln -sf "../init.d/${s#??}" "$R/etc/rc.d/S$s"; done
 ln -sf ../init.d/telstra-modem "$R/etc/rc.d/K20telstra-modem"
 chmod 755 $R/etc/init.d/telstra-* $R/usr/sbin/telstra-* $R/etc/rc.button/lights* $R/lib/netifd/proto/telstra.sh
+# The optional MT6330 calendar can report the reset date and is read-only.
+# Leave OpenWrt's file timestamp fallback and other RTCs alone.
+if grep -qx CONFIG_RTC_CLASS=y "$S/kernel.config"; then
+    clock="$R/etc/init.d/sysfixtime"
+    sed -i '/^hwclock_\(load\|save\)()[[:space:]]*{$/a\
+	case "$(cat /sys/class/rtc/rtc0/name 2>/dev/null)" in m2-mt6330-lp|m2-mt6330-lp\\ *) return 0 ;; esac' "$clock"
+    [ "$(grep -c 'm2-mt6330-lp' "$clock")" = 2 ] || { echo "unexpected sysfixtime" >&2; exit 1; }
+fi
 # The modem file service emits thousands of boot records. Change only the
 # first-boot default; keep saved system settings and log file limits intact.
 sed -i "/^[[:space:]]*set system[.]@system\\[-1\\][.]log_size='128'$/a\\		set system.@system[-1].log_buffer_size='512'" "$R/bin/config_generate"
